@@ -194,6 +194,6 @@ const styles = stylex.create({
   note: { fontSize: font.xs, lineHeight: 1.55, color: colors.mutedForeground, overflowWrap: "anywhere" },
   start: { alignSelf: "flex-start" },
   end: { alignSelf: "flex-end" },
-  link: { display: "flex", alignItems: "center", gap: space[2], paddingInline: space[2.5], paddingBlock: space[1.5], borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.md },
+  link: { display: "flex", alignItems: "center", gap: space[2], paddingInline: space[2.5], paddingBlock: space[1.5], borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg },
   linkText: { display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0, fontSize: font.ui, fontWeight: 500, overflowWrap: "anywhere" },
 })

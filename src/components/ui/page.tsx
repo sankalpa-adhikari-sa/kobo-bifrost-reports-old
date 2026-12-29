@@ -1,5 +1,5 @@
 import * as stylex from "@stylexjs/stylex"
-import type { LucideIcon } from "lucide-react"
+import { Check, type LucideIcon } from "lucide-react"
 import type { ReactNode, Ref } from "react"
 
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
@@ -12,16 +12,14 @@ type PageProps = {
   state?: ReactNode
   description?: ReactNode
   actions?: ReactNode
-  /** Something to read or fill in, in a column that is easy on the eyes; lists take the whole width. */
-  narrow?: boolean
   children?: ReactNode
 }
 
 /** A page that scrolls under the bar at the top. */
-export function Page({ title, state, description, actions, narrow, children }: PageProps) {
+export function Page({ title, state, description, actions, children }: PageProps) {
   return (
     <div {...stylex.props(styles.scroll)}>
-      <div {...stylex.props(styles.page, narrow && styles.narrow)}>
+      <div {...stylex.props(styles.page)}>
         <PageHeader title={title} state={state} description={description} actions={actions} />
         {children}
       </div>
@@ -29,7 +27,7 @@ export function Page({ title, state, description, actions, narrow, children }: P
   )
 }
 
-export function PageHeader({ title, state, description, actions }: Omit<PageProps, "children" | "narrow">) {
+export function PageHeader({ title, state, description, actions }: Omit<PageProps, "children">) {
   return (
     <header {...stylex.props(styles.header)}>
       <div {...stylex.props(styles.heading)}>
@@ -74,6 +72,23 @@ export function PanelRow({ icon, tone, title, text, children }: { icon: LucideIc
   )
 }
 
+/** One of the things to decide, ticked off once it is. */
+export function Step({ n, done, title, tools, children }: { n: number; done: boolean; title: string; tools?: ReactNode; children: ReactNode }) {
+  return (
+    <Panel
+      title={
+        <span {...stylex.props(styles.step)}>
+          <span {...stylex.props(styles.badge, done && styles.badgeDone)}>{done ? <Check size={12} strokeWidth={3} aria-label="Done" /> : n}</span>
+          {title}
+        </span>
+      }
+      tools={tools}
+    >
+      <div {...stylex.props(panelStyles.body)}>{children}</div>
+    </Panel>
+  )
+}
+
 export const panelStyles = stylex.create({
   panel: { display: "flex", flexDirection: "column", flexShrink: 0, minWidth: 0, overflow: "hidden", borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.card },
   bar: {
@@ -100,17 +115,22 @@ export const panelStyles = stylex.create({
 const styles = stylex.create({
   scroll: { height: "100%", overflowY: "auto" },
   page: { display: "flex", flexDirection: "column", gap: space[5], minHeight: "100%", paddingInline: space[8], paddingTop: space[6], paddingBottom: 40 },
-  narrow: { maxWidth: 824, marginInline: "auto" },
   header: { display: "flex", flexShrink: 0, alignItems: "flex-end", justifyContent: "space-between", gap: space[5] },
   heading: { display: "flex", flexDirection: "column", gap: space[1], minWidth: 0 },
   titleRow: { display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: space[3], rowGap: space[1] },
   title: { fontSize: font.xl, fontWeight: 600, lineHeight: 1.35, letterSpacing: "-0.02em", textWrap: "balance", overflowWrap: "anywhere" },
   description: { fontSize: font.sm, lineHeight: 1.5, color: colors.mutedForeground, textWrap: "pretty" },
   actions: { display: "flex", flexShrink: 0, alignItems: "center", gap: space[2] },
+  step: { display: "flex", alignItems: "center", gap: space[2.5] },
+  badge: { display: "grid", placeItems: "center", flexShrink: 0, width: 20, height: 20, borderRadius: radius.full, fontSize: font.xxs, fontWeight: 600, color: colors.mutedForeground, backgroundColor: `color-mix(in oklch, ${colors.foreground} 8%, transparent)` },
+  badgeDone: { color: colors.primaryForeground, backgroundColor: colors.primary },
   row: {
+    // In a small window the controls go under the text.
     display: "flex",
+    flexWrap: "wrap",
     alignItems: "center",
-    gap: space[4],
+    columnGap: space[4],
+    rowGap: space[3],
     minHeight: 68,
     paddingInline: space[4],
     paddingBlock: space[3.5],
@@ -118,8 +138,8 @@ const styles = stylex.create({
     borderTopStyle: "solid",
     borderTopColor: colors.border,
   },
-  rowText: { display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0 },
+  rowText: { display: "flex", flexDirection: "column", flexGrow: 1, flexBasis: 240, minWidth: 0 },
   rowTitle: { fontSize: font.sm, fontWeight: 500, overflowWrap: "anywhere" },
   rowAbout: { fontSize: font.ui, lineHeight: 1.5, color: colors.mutedForeground, overflowWrap: "anywhere" },
-  rowEnd: { display: "flex", flexShrink: 0, alignItems: "center", gap: space[2] },
+  rowEnd: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space[2] },
 })

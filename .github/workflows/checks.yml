@@ -33,6 +33,9 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      # Data for a debugger makes each test program about 1 GB, more than GitHub's disk may hold.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: System libraries
@@ -52,6 +55,9 @@ jobs:
       - if: runner.os != 'Windows'
         run: cargo test --locked
         working-directory: src-tauri
+      - name: Free disk space
+        if: always() && runner.os == 'Linux'
+        run: df -h /
       - name: The types the page uses are the ones Rust made
         if: runner.os == 'Linux'
         run: git status --porcelain src/lib/bindings | tee changed && test ! -s changed

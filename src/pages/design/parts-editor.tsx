@@ -191,7 +191,7 @@ function PartRow({ index, list, part, many, open, onOpen, onChange, onRemove, on
 const styles = stylex.create({
   editor: { display: "flex", flexDirection: "column", gap: space[2] },
   parts: { display: "flex", flexDirection: "column", gap: space[1.5] },
-  part: { position: "relative", borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.card },
+  part: { position: "relative", borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.card },
   edgeTop: { boxShadow: `0 -3px 0 -1px ${colors.primary}` },
   edgeBottom: { boxShadow: `0 3px 0 -1px ${colors.primary}` },
   row: { display: "flex", alignItems: "center", gap: 2, minHeight: 36, paddingInlineEnd: space[1] },

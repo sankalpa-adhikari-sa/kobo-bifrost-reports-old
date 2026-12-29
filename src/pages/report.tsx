@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router"
-import { ClipboardList, Clock, Ellipsis, FileSpreadsheet, Grid2x2Check, SlidersHorizontal } from "lucide-react"
+import { CalendarClock, ClipboardList, Clock, Ellipsis, FileSpreadsheet, GitCompare, Grid2x2Check, SlidersHorizontal } from "lucide-react"
 
 import { FilesTable } from "@/components/files-table"
 import { LinkButton } from "@/components/link-button"
@@ -13,13 +13,13 @@ import { Input, Select, Switch } from "@/components/ui/controls"
 import { Empty, Notice, Pill, ProblemNotice } from "@/components/ui/feedback"
 import { IconButton } from "@/components/ui/icon-button"
 import { Menu } from "@/components/ui/menu"
-import { Page, Panel, panelStyles } from "@/components/ui/page"
+import { Page, Panel, PanelRow } from "@/components/ui/page"
 import { toast } from "@/components/ui/toast"
 import { api, queries } from "@/lib/api"
 import type { ReportInfo } from "@/lib/bindings/ReportInfo"
 import type { Schedule } from "@/lib/bindings/Schedule"
 import { capital, moment } from "@/lib/format"
-import { colors, font, space } from "@/styles/tokens.stylex"
+import { colors, font } from "@/styles/tokens.stylex"
 
 const route = getRouteApi("/reports/$id")
 
@@ -73,10 +73,8 @@ export function ReportPage() {
           { icon: Clock, label: "Last file", value: report.lastFileAt ? capital(moment(report.lastFileAt)) : "None yet" },
         ]}
       />
-      <Panel title="Create it automatically">
-        <div {...stylex.props(panelStyles.body)}>
-          <ScheduleForm report={report} />
-        </div>
+      <Panel>
+        <ScheduleForm report={report} />
       </Panel>
       {files.error ? (
         <ProblemNotice error={files.error} />
@@ -108,10 +106,16 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
     onError: (e) => toast.problem(e),
     onSettled: () => client.invalidateQueries({ queryKey: queries.reports.queryKey }),
   })
+  const on = schedule.every !== "never"
   const set = (change: Partial<Schedule>) => save.mutate({ ...schedule, ...change })
   return (
     <>
-      <div {...stylex.props(styles.when)}>
+      <PanelRow
+        icon={CalendarClock}
+        tone={on ? "good" : "idle"}
+        title="Create it automatically"
+        text={on ? `${scheduleText(schedule)}, while the app is open. If it was closed at that time, the file is made when you open it.` : "A new file every hour, day or week, while the app is open."}
+      >
         <Select
           aria-label="How often"
           value={schedule.every}
@@ -126,7 +130,7 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
         />
         {schedule.every === "week" && (
           <>
-            <span>on</span>
+            <span {...stylex.props(styles.word)}>on</span>
             <Select
               aria-label="Day"
               value={String(schedule.weekday)}
@@ -138,23 +142,15 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
         )}
         {(schedule.every === "day" || schedule.every === "week") && (
           <>
-            <span>at</span>
+            <span {...stylex.props(styles.word)}>at</span>
             <Input type="time" aria-label="Time" value={schedule.time} onValueChange={(time) => time && set({ time })} style={styles.time} />
           </>
         )}
-      </div>
-      {schedule.every !== "never" && (
-        <>
-          <Switch
-            label="Only when something changed"
-            help="No new file while the submissions are the same as last time."
-            checked={schedule.onlyNew}
-            onChange={(onlyNew) => set({ onlyNew })}
-          />
-          <p {...stylex.props(styles.none)}>
-            {scheduleText(schedule)}, while the app is open. When the app was closed at that time, the file is made as soon as you open it.
-          </p>
-        </>
+      </PanelRow>
+      {on && (
+        <PanelRow icon={GitCompare} title="Only when something changed" text="No new file while the submissions are the same as last time.">
+          <Switch bare label="Only when something changed" checked={schedule.onlyNew} onChange={(onlyNew) => set({ onlyNew })} />
+        </PanelRow>
       )}
     </>
   )
@@ -162,9 +158,8 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
 
 const styles = stylex.create({
   link: { outline: "none", textDecorationLine: { default: "none", ":hover": "underline", ":focus-visible": "underline" }, textUnderlineOffset: 3, color: colors.primary },
-  when: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space[2.5], fontSize: font.ui },
   select: { width: 190 },
   day: { width: 140 },
   time: { width: 120 },
-  none: { fontSize: font.ui, color: colors.mutedForeground },
+  word: { fontSize: font.ui, color: colors.mutedForeground },
 })

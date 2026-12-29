@@ -47,17 +47,17 @@ type SearchProps = {
   onChange: (value: string) => void
   /** What it searches: shown in the empty field, and its name. */
   label: string
-  /** The round one of a list's bar, which widens while typing. */
-  compact?: boolean
+  /** As wide as its place, instead of widening while typing. */
+  fill?: boolean
   style?: stylex.StyleXStyles
 }
 
 /** Escape or the × empties it. */
-export function SearchInput({ value, onChange, label, compact, style }: SearchProps) {
+export function SearchInput({ value, onChange, label, fill, style }: SearchProps) {
   const input = useRef<HTMLInputElement>(null)
   return (
     <div {...stylex.props(styles.search, style)}>
-      <Search size={compact ? 14 : 15} aria-hidden {...stylex.props(styles.searchIcon)} />
+      <Search size={14} aria-hidden {...stylex.props(styles.searchIcon)} />
       <Input
         ref={input}
         type="search"
@@ -71,7 +71,7 @@ export function SearchInput({ value, onChange, label, compact, style }: SearchPr
           e.stopPropagation()
           onChange("")
         }}
-        style={[styles.searchControl, compact && styles.searchCompact]}
+        style={[styles.searchControl, fill && styles.searchFill]}
       />
       {value && (
         <button
@@ -137,16 +137,21 @@ export function Select<T extends string>({
   )
 }
 
-export function Switch({ label, help, checked: on, onChange }: { label: string; help?: ReactNode; checked: boolean; onChange: (on: boolean) => void }) {
+/** With `bare`, only the switch: its place says what it is for. */
+export function Switch({ label, help, bare, checked: on, onChange }: { label: string; help?: ReactNode; bare?: boolean; checked: boolean; onChange: (on: boolean) => void }) {
+  const control = (
+    <SwitchPrimitive.Root aria-label={bare ? label : undefined} checked={on} onCheckedChange={onChange} {...stylex.props(styles.switch)}>
+      <SwitchPrimitive.Thumb {...stylex.props(styles.thumb)} />
+    </SwitchPrimitive.Root>
+  )
+  if (bare) return control
   return (
     <label {...stylex.props(styles.row)}>
       <span {...stylex.props(styles.rowText)}>
         <span>{label}</span>
         {help && <span {...stylex.props(styles.help)}>{help}</span>}
       </span>
-      <SwitchPrimitive.Root checked={on} onCheckedChange={onChange} {...stylex.props(styles.switch)}>
-        <SwitchPrimitive.Thumb {...stylex.props(styles.thumb)} />
-      </SwitchPrimitive.Root>
+      {control}
     </label>
   )
 }
@@ -203,7 +208,7 @@ const styles = stylex.create({
   control: {
     width: "100%",
     minWidth: 0,
-    height: 34,
+    height: 32,
     paddingInline: 10,
     fontSize: font.ui,
     color: colors.foreground,
@@ -221,18 +226,19 @@ const styles = stylex.create({
   },
   search: { position: "relative", display: "flex", alignItems: "center" },
   searchIcon: { position: "absolute", insetInlineStart: 10, color: colors.mutedForeground, pointerEvents: "none" },
-  searchControl: { paddingInlineStart: 32, paddingInlineEnd: 30, "::-webkit-search-cancel-button": { display: "none" } },
-  searchCompact: {
+  searchControl: {
     width: { default: 190, ":focus": 250 },
     height: 28,
-    paddingInlineStart: 30,
+    paddingInline: 30,
     borderColor: { default: colors.border, ":focus-visible": colors.ring },
     borderRadius: radius.full,
     backgroundColor: colors.card,
     boxShadow: null,
     transitionProperty: "width, border-color",
     transitionDuration: "160ms",
+    "::-webkit-search-cancel-button": { display: "none" },
   },
+  searchFill: { width: "100%" },
   searchClear: {
     position: "absolute",
     insetInlineEnd: 6,

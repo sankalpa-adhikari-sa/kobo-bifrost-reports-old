@@ -46,14 +46,14 @@ export function Designer() {
   const error = report.error ?? form.error
   if (error) {
     return (
-      <Page narrow title="This report cannot be opened">
+      <Page title="This report cannot be opened">
         <ProblemNotice error={error} action={<Button onClick={() => void (report.error ? report.refetch() : form.refetch())}>Try again</Button>} />
       </Page>
     )
   }
   if (!report.data || !form.data) {
     return (
-      <Page narrow title="Opening the report">
+      <Page title="Opening the report">
         <ProgressBar label="Reading the form and the Excel file…" value={null} />
       </Page>
     )
@@ -167,7 +167,7 @@ function Loaded({ report, form }: { report: Report; form: FormDetail }) {
 
   if (!view) {
     return (
-      <Page narrow title={report.info.name}>
+      <Page title={report.info.name}>
         <Notice tone="warn">This Excel file has no visible sheet.</Notice>
       </Page>
     )
@@ -455,7 +455,7 @@ const styles = stylex.create({
   board: { flexGrow: 1, minHeight: 0 },
   note: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space[2], minHeight: 38, flexShrink: 0, paddingInline: space[3], paddingBlock: space[1], fontSize: font.ui, color: colors.mutedForeground, borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: colors.border },
   noteLine: { display: "block", lineHeight: 1.6, paddingBlock: 8 },
-  noteRow: { paddingInline: space[1.5], borderRadius: radius.sm, fontSize: font.xs, fontWeight: 700, color: "white", backgroundColor: "#1f7a45" },
+  noteRow: { paddingInline: 7, paddingBlock: 1, borderRadius: radius.full, fontSize: font.xs, fontWeight: 700, color: "white", backgroundColor: "#1f7a45" },
   fileName: { fontWeight: 600, color: colors.foreground },
   pad: { padding: space[3] },
   sheets: { display: "flex", alignItems: "center", gap: space[1], flexShrink: 0, height: 38, paddingInline: space[2], borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border },
@@ -466,8 +466,8 @@ const styles = stylex.create({
     flexShrink: 0,
     gap: space[1.5],
     height: 28,
-    paddingInline: space[2.5],
-    borderRadius: radius.sm,
+    paddingInline: space[3],
+    borderRadius: radius.full,
     fontSize: font.ui,
     whiteSpace: "nowrap",
     cursor: "pointer",

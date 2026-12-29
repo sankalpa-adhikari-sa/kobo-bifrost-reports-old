@@ -151,7 +151,7 @@ export function DataTable<T>({ name, rows, columns, rowKey, rowName, text, searc
           <PillTabs label="Show" value={view.value} onChange={(v) => change({ view: v })} options={views.map((v) => ({ value: v.value, label: v.label, count: rows && (v.has ? rows.filter(v.has).length : rows.length) }))} />
         )}
         <span {...stylex.props(styles.gap)} />
-        <SearchInput compact label={searchLabel} value={state.typed} onChange={(typed) => change({ typed })} />
+        <SearchInput label={searchLabel} value={state.typed} onChange={(typed) => change({ typed })} />
         {filters.length > 0 && <FilterMenu fields={filters} value={state.filters} onChange={(filters) => change({ filters })} />}
         <DisplayOptions
           prefs={prefs}

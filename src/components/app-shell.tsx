@@ -21,7 +21,7 @@ export function AppShell() {
   if (status.isPending) return null
   if (status.error) {
     return (
-      <Page narrow title="The app could not start">
+      <Page title="The app could not start">
         <ProblemNotice error={status.error} />
       </Page>
     )
@@ -55,7 +55,7 @@ function Shell({ connection }: { connection: Connection }) {
 
 export function RouteProblem({ error, reset }: ErrorComponentProps) {
   return (
-    <Page narrow title="Something went wrong">
+    <Page title="Something went wrong">
       <ProblemNotice error={error} action={<Button onClick={reset}>Try again</Button>} />
     </Page>
   )

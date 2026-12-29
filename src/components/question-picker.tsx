@@ -104,7 +104,7 @@ const styles = stylex.create({
     gap: space[2],
     width: "100%",
     minWidth: 0,
-    height: 34,
+    height: 32,
     paddingInline: 10,
     borderWidth: 1,
     borderStyle: "solid",

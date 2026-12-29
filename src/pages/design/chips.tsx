@@ -5,6 +5,7 @@ import type { CellContent } from "@/lib/bindings/CellContent"
 import type { Part } from "@/lib/bindings/Part"
 import { autoNames } from "@/lib/design"
 import { type Catalog, readableName } from "@/lib/questions"
+import { radius } from "@/styles/tokens.stylex"
 
 import { useDrag } from "./drag"
 
@@ -46,7 +47,7 @@ const styles = stylex.create({
     backgroundColor: "#e6f4ea",
   },
   dragging: { opacity: 0.4 },
-  chip: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", paddingInline: 5, borderRadius: 5, backgroundColor: "#1f7a45", color: "white", fontWeight: 500 },
+  chip: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", paddingInline: 6, borderRadius: radius.full, backgroundColor: "#1f7a45", color: "white", fontWeight: 500 },
   missing: { backgroundColor: "#b3261e", textDecoration: "line-through" },
   text: { flexShrink: 0, maxWidth: "60%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "pre", color: "#333" },
 })

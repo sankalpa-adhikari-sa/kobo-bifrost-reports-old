@@ -179,7 +179,7 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
         <h2 {...stylex.props(panelStyles.title)}>Answers</h2>
         <span aria-live="polite">{data.length < answers.rows.length ? `${data.length.toLocaleString("en")} of ${answers.rows.length.toLocaleString("en")}` : answers.rows.length.toLocaleString("en")}</span>
         <div {...stylex.props(panelStyles.tools)}>
-          <SearchInput compact label="Search answers" value={state.typed} onChange={(typed) => change({ typed })} />
+          <SearchInput label="Search answers" value={state.typed} onChange={(typed) => change({ typed })} />
           {filters.length > 0 && <FilterMenu fields={filters} value={state.filters} onChange={(filters) => change({ filters })} />}
           <SearchMenu label="Find a question" none="No question with that name." trigger={<IconButton icon={Columns3} label="Columns" active={hidden.length > 0} />}>
             {columns.map((c) => (

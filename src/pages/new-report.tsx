@@ -3,7 +3,7 @@ import { useForm } from "@tanstack/react-form"
 import { useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, useNavigate } from "@tanstack/react-router"
 import { Archive, Check, ClipboardList } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { useState } from "react"
 
 import { NameCell } from "@/components/data-table"
 import { useForms } from "@/components/form-list"
@@ -11,7 +11,7 @@ import { type Template, TemplateDrop } from "@/components/template-drop"
 import { Button } from "@/components/ui/button"
 import { Input, SearchInput } from "@/components/ui/controls"
 import { Notice, ProblemNotice, ProgressBar, Skeleton, Tile } from "@/components/ui/feedback"
-import { Page, Panel, panelStyles } from "@/components/ui/page"
+import { Page, Step } from "@/components/ui/page"
 import { api, problemOf } from "@/lib/api"
 import type { Progress } from "@/lib/bindings/Progress"
 import { moment, plural } from "@/lib/format"
@@ -45,7 +45,7 @@ export function NewReportPage() {
   const list = forms.list ?? []
   const shown = list.filter((f) => f.name.toLocaleLowerCase().includes(typed.trim().toLocaleLowerCase()))
   return (
-    <Page narrow title="New report" description="Three things, and then you show where each answer goes.">
+    <Page title="New report" description="Three things, and then you show where each answer goes.">
       <form
         {...stylex.props(styles.form)}
         onSubmit={(e) => {
@@ -55,7 +55,7 @@ export function NewReportPage() {
       >
         <form.Subscribe selector={(s) => !!s.values.formUid}>
           {(done) => (
-            <Step n={1} done={done} title="Which form has the answers?" tools={list.length > 8 && <SearchInput compact label="Search forms" value={typed} onChange={setTyped} />}>
+            <Step n={1} done={done} title="Which form has the answers?" tools={list.length > 8 && <SearchInput label="Search forms" value={typed} onChange={setTyped} />}>
               {forms.error && <ProblemNotice error={forms.error} action={<Button onClick={forms.refresh}>Try again</Button>} />}
               {!forms.list && !forms.error && <Skeleton rows={3} height={52} />}
               {forms.list?.length === 0 && !forms.error && (
@@ -116,7 +116,7 @@ export function NewReportPage() {
             <Step n={3} done={done} title="What do you want to call it?">
               <form.Field name="name">
                 {(field) => (
-                  <Input aria-label="Name" placeholder="For example: Monthly farmer list" value={field.state.value} onValueChange={(v) => field.handleChange(v)} />
+                  <Input aria-label="Name" placeholder="For example: Monthly farmer list" value={field.state.value} onValueChange={(v) => field.handleChange(v)} style={styles.name} />
                 )}
               </form.Field>
             </Step>
@@ -144,28 +144,8 @@ export function NewReportPage() {
   )
 }
 
-/** One of the things to decide, ticked off once it is. */
-function Step({ n, done, title, tools, children }: { n: number; done: boolean; title: string; tools?: ReactNode; children: ReactNode }) {
-  return (
-    <Panel
-      title={
-        <span {...stylex.props(styles.step)}>
-          <span {...stylex.props(styles.badge, done && styles.badgeDone)}>{done ? <Check size={12} strokeWidth={3} aria-label="Done" /> : n}</span>
-          {title}
-        </span>
-      }
-      tools={tools}
-    >
-      <div {...stylex.props(panelStyles.body)}>{children}</div>
-    </Panel>
-  )
-}
-
 const styles = stylex.create({
   form: { display: "flex", flexDirection: "column", gap: space[4] },
-  step: { display: "flex", alignItems: "center", gap: space[2.5] },
-  badge: { display: "grid", placeItems: "center", flexShrink: 0, width: 20, height: 20, borderRadius: radius.full, fontSize: font.xxs, fontWeight: 600, color: colors.mutedForeground, backgroundColor: `color-mix(in oklch, ${colors.foreground} 8%, transparent)` },
-  badgeDone: { color: colors.primaryForeground, backgroundColor: colors.primary },
   list: {
     display: "flex",
     flexDirection: "column",
@@ -191,6 +171,7 @@ const styles = stylex.create({
   },
   optionOn: { backgroundColor: { default: `color-mix(in oklch, ${colors.primary} 12%, transparent)`, ":hover": `color-mix(in oklch, ${colors.primary} 16%, transparent)` } },
   none: { padding: space[3], fontSize: font.ui, color: colors.mutedForeground },
+  name: { maxWidth: 440 },
   end: { display: "flex", flexDirection: "column", gap: space[4] },
-  submit: { alignSelf: "flex-start" },
+  submit: { alignSelf: "flex-end" },
 })

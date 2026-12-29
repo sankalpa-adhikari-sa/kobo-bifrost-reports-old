@@ -1,5 +1,5 @@
 // New versions of the app itself. Tauri checks each download against the key the app was built with.
-import { queryOptions } from "@tanstack/react-query"
+import { type QueryClient, queryOptions } from "@tanstack/react-query"
 import { relaunch } from "@tauri-apps/plugin-process"
 import { check, type Update } from "@tauri-apps/plugin-updater"
 import { useSyncExternalStore } from "react"
@@ -14,6 +14,11 @@ export const updateQuery = queryOptions({
   // It is a handle to the Rust side, not plain data.
   structuralSharing: false,
 })
+
+/** Everything read again, for another account. Not the check for updates: it is slow and the same for all. */
+export function readAllAgain(client: QueryClient) {
+  return client.resetQueries({ predicate: (query) => query.queryKey[0] !== updateQuery.queryKey[0] })
+}
 
 /** Share downloaded so far; null while its size is unknown. */
 export type Installing = { value: number | null } | null
