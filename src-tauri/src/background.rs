@@ -36,8 +36,9 @@ pub fn set(app: &AppHandle, on: bool) -> Result<()> {
     }
     if on {
         show_tray(app);
-    } else {
-        app.remove_tray_by_id(TRAY);
+    } else if let Some(tray) = app.tray_by_id(TRAY) {
+        // Only hidden: on Linux a removed icon keeps its address, and the next one cannot have it.
+        tray.set_visible(false).map_err(Error::other)?;
     }
     Ok(())
 }
@@ -45,7 +46,10 @@ pub fn set(app: &AppHandle, on: bool) -> Result<()> {
 /// Some Linux desktops have no place for such an icon. The app works on without it, and opening
 /// the app again brings the window back.
 pub fn show_tray(app: &AppHandle) {
-    if app.tray_by_id(TRAY).is_some() {
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        if let Err(e) = tray.set_visible(true) {
+            log::warn!("no icon by the clock: {e}");
+        }
         return;
     }
     // On Linux, a missing system library makes it panic.
