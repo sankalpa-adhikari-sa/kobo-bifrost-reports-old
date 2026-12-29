@@ -15,6 +15,7 @@ import type { Report } from "./bindings/Report"
 import type { ReportInfo } from "./bindings/ReportInfo"
 import type { RunResult } from "./bindings/RunResult"
 import type { Schedule } from "./bindings/Schedule"
+import type { SharedReport } from "./bindings/SharedReport"
 import type { SheetDesign } from "./bindings/SheetDesign"
 import type { SheetView } from "./bindings/SheetView"
 import type { Status } from "./bindings/Status"
@@ -45,6 +46,7 @@ export const api = {
   disconnect: () => invoke<void>("disconnect"),
   openTokenPage: (server: string) => invoke<void>("open_token_page", { server }),
   setOutputFolder: (folder: string) => invoke<void>("set_output_folder", { folder }),
+  setBackground: (on: boolean) => invoke<void>("set_background", { on }),
   openOutputFolder: () => invoke<void>("open_output_folder"),
   refreshForms: () => invoke<FormInfo[]>("list_forms", { refresh: true }),
   refreshForm: (uid: string, onProgress?: OnProgress) =>
@@ -57,6 +59,10 @@ export const api = {
   setSchedule: (id: number, schedule: Schedule) => invoke<void>("set_schedule", { id, schedule }),
   replaceTemplate: (id: number, source: TemplateSource) => invoke<void>("replace_template", { id, source }),
   duplicateReport: (id: number) => invoke<number>("duplicate_report", { id }),
+  shareReport: (id: number, path: string) => invoke<void>("share_report", { id, path }),
+  openShared: (path: string) => invoke<SharedReport>("open_shared", { path }),
+  addShared: (path: string, name: string, forms: Record<string, string>, onProgress?: OnProgress) =>
+    invoke<number>("add_shared", { path, name, forms, progress: channel(onProgress) }),
   deleteReport: (id: number) => invoke<void>("delete_report", { id }),
   suggestSheet: (id: number, sheet: string) => invoke<SheetDesign>("suggest_sheet", { id, sheet }),
   suggestFormat: (id: number, sheet: string, rows: [number, number], col: number, formUid: string, key: string) =>

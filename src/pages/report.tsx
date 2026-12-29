@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router"
 import { CalendarClock, ClipboardList, Clock, Ellipsis, FileSpreadsheet, GitCompare, Grid2x2Check, SlidersHorizontal } from "lucide-react"
 
+import { BackgroundSwitch } from "@/components/background-switch"
 import { FilesTable } from "@/components/files-table"
 import { LinkButton } from "@/components/link-button"
 import { scheduleText, useReportActions, weekdays } from "@/components/report-parts"
@@ -114,7 +115,7 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
         icon={CalendarClock}
         tone={on ? "good" : "idle"}
         title="Create it automatically"
-        text={on ? `${scheduleText(schedule)}, while the app is open. If it was closed at that time, the file is made when you open it.` : "A new file every hour, day or week, while the app is open."}
+        text={on ? `${scheduleText(schedule)}. If the app was not running at that time, the file is made when it starts.` : "A new file every hour, day or week."}
       >
         <Select
           aria-label="How often"
@@ -152,6 +153,7 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
           <Switch bare label="Only when something changed" checked={schedule.onlyNew} onChange={(onlyNew) => set({ onlyNew })} />
         </PanelRow>
       )}
+      {on && <BackgroundSwitch ofReport />}
     </>
   )
 }

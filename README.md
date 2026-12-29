@@ -22,13 +22,16 @@ What a report can also do:
 | Answers from a second form about the same person | **File** |
 | ✓ and ✗ instead of Yes and No, Bikram Sambat dates, Nepali digits, or land in another unit | Click the cell |
 | A new file every hour, day or week | The report's own page |
+| Automatic files also when the window is closed | **Settings** |
+| The same report for a colleague | **Share the setup** in the report's menu, then **Open a shared report** on their Reports page |
 
 Good to know:
 
 - The app only reads from KoboToolbox. It never changes anything there.
 - Your token is kept in the password store of your computer. If there is none, it is in a file that only your user account can read, and Settings says so.
 - Downloaded submissions stay on your computer, so you can also make files without internet. **Disconnect** in Settings removes them and the token.
-- Automatic files are made while the app is open. If it was closed at that time, the file is made when you open it.
+- Automatic files are made while the app is running. **Keep working when the window is closed** starts it with the computer and leaves it running, with an icon by the clock. If it was not running at the time, the file is made when it starts.
+- A shared report holds the setup and your Excel file as it is, with anything already written in it. It holds no submissions and no token.
 - For photos, the app writes the file name, not the picture.
 - Excel files must be `.xlsx` or `.xlsm`. Open an old `.xls` file in Excel and save it as `.xlsx` first.
 

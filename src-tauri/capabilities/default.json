@@ -6,6 +6,8 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "dialog:allow-save",
+    "notification:allow-is-permission-granted",
     "updater:default",
     "process:allow-restart"
   ]

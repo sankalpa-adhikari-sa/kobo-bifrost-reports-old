@@ -6,6 +6,7 @@ import { ArrowDownToLine, FolderOpen, FolderPen, KeyRound, LockOpen, Palette, Re
 import { useState } from "react"
 
 import { themes } from "@/components/app-header"
+import { BackgroundSwitch } from "@/components/background-switch"
 import { Button } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/controls"
 import { Confirm, Dialog } from "@/components/ui/dialog"
@@ -25,6 +26,7 @@ export function SettingsPage() {
       </Panel>
       <Panel title="This app">
         <Folder />
+        <BackgroundSwitch />
         <Appearance />
         <Updates />
       </Panel>

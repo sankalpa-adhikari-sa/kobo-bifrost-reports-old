@@ -2,6 +2,7 @@
 // Only here can the password store be left out, so a test never touches a real one.
 #![cfg(target_os = "linux")]
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -178,6 +179,36 @@ async fn from_a_token_to_a_file() {
     assert_eq!(app.reports().unwrap().len(), 1, "reports stay");
     let raw = std::fs::read(dir.path().join("data.db")).unwrap();
     assert!(!raw.windows(6).any(|w| w == "बाँ".as_bytes()), "removed answers are gone from the file");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_colleague_gets_the_same_report() {
+    let (_server, address) = start().await;
+    let (mine, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (me, colleague) = (app(mine.path()), app(theirs.path()));
+    me.connect(&address, TOKEN).await.unwrap();
+    let id = me.create_report("नमुना", "aForm1", &template(), |_| {}).await.unwrap();
+    me.set_schedule(id, &Schedule { every: Every::Day, time: "00:00".into(), only_new: true, weekday: 0 }).unwrap();
+    let file = mine.path().join("x.koboreport");
+    me.share_report(id, &file).unwrap();
+
+    assert!(matches!(colleague.open_shared(&file).await, Err(Error::NotConnected)));
+    colleague.connect(&address, TOKEN).await.unwrap();
+    let shared = colleague.open_shared(&file).await.unwrap();
+    assert_eq!((shared.name.as_str(), shared.forms.len()), ("नमुना", 1));
+    assert_eq!(shared.forms[0].here.as_deref(), Some("aForm1"));
+    let same = |to: &str| HashMap::from([("aForm1".to_owned(), to.to_owned())]);
+    assert!(colleague.add_shared(&file, "b", &HashMap::new(), |_| {}).await.is_err(), "no form chosen");
+    assert!(colleague.add_shared(&file, "b", &same("aNone"), |_| {}).await.is_err(), "no such form");
+    assert!(colleague.reports().unwrap().is_empty(), "nothing half added");
+    let new = colleague.add_shared(&file, "b", &same("aForm1"), |_| {}).await.unwrap();
+    let (before, after) = (me.report(id).unwrap(), colleague.report(new).unwrap());
+    assert_eq!(serde_json::to_value(&after.design).unwrap(), serde_json::to_value(&before.design).unwrap());
+    assert_eq!(after.info.schedule.every, Every::Never, "each person chooses that");
+    assert_eq!(colleague.run(new, true, false, |_| {}).await.unwrap().outcome.used, 3);
+
+    assert!(me.open_shared(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office.xlsx").as_ref()).await.is_err());
+    assert!(!me.background() && me.first_start_of("1").unwrap() && !me.first_start_of("1").unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,5 +1,7 @@
 //! What the page can ask for. Each command only passes the question on to `Core`.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
@@ -44,6 +46,12 @@ pub fn open_token_page(app: AppHandle, server: String) -> Result<()> {
 #[tauri::command]
 pub fn set_output_folder(core: App, folder: String) -> Result<()> {
     core.set_output_folder(&folder)
+}
+
+#[tauri::command]
+pub fn set_background(app: AppHandle, core: App, on: bool) -> Result<()> {
+    crate::background::set(&app, on)?;
+    core.set_background(on)
 }
 
 #[tauri::command]
@@ -117,6 +125,27 @@ pub fn replace_template(core: App, id: i64, source: TemplateSource) -> Result<()
 #[tauri::command]
 pub fn duplicate_report(core: App, id: i64) -> Result<i64> {
     core.duplicate_report(id)
+}
+
+#[tauri::command(async)]
+pub fn share_report(core: App, id: i64, path: String) -> Result<()> {
+    core.share_report(id, Path::new(&path))
+}
+
+#[tauri::command]
+pub async fn open_shared(core: App<'_>, path: String) -> Result<SharedReport> {
+    core.open_shared(Path::new(&path)).await
+}
+
+#[tauri::command]
+pub async fn add_shared(
+    core: App<'_>,
+    path: String,
+    name: String,
+    forms: HashMap<String, String>,
+    progress: Channel<Progress>,
+) -> Result<i64> {
+    core.add_shared(Path::new(&path), &name, &forms, report_to(progress)).await
 }
 
 #[tauri::command]

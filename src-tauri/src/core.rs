@@ -21,6 +21,7 @@ use crate::report::suggest::{Layout, find_layout, format_for, suggest_sheet};
 use crate::report::values::{Record, records, write_answer};
 use crate::schedule::{Every, Schedule};
 use crate::secrets::Secrets;
+use crate::share::Shared;
 use crate::xlsx::Package;
 use crate::xlsx::view::{SheetView, Viewer};
 
@@ -41,6 +42,8 @@ pub struct Core {
 pub struct Status {
     pub connection: Option<Connection>,
     pub output_folder: String,
+    /// Goes on working by the clock when its window is closed.
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -85,6 +88,28 @@ pub struct Answers {
     pub columns: Vec<String>,
     /// Newest first.
     pub rows: Vec<Vec<String>>,
+}
+
+/// A report someone shared, before it is added.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SharedReport {
+    pub name: String,
+    pub template_name: String,
+    pub cells: u32,
+    /// The forms it uses, its own first.
+    pub forms: Vec<SharedForm>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SharedForm {
+    pub uid: String,
+    pub name: String,
+    /// The form of this account to use: the same one, or the only one with the same name.
+    pub here: Option<String>,
 }
 
 /// An Excel file the person chose or dropped on the window.
@@ -270,7 +295,24 @@ impl Core {
         Ok(Status {
             connection: self.connection()?,
             output_folder: self.output_folder()?.to_string_lossy().into_owned(),
+            background: self.background(),
         })
+    }
+
+    pub fn background(&self) -> bool {
+        self.db().setting("background").ok().flatten().is_some()
+    }
+
+    pub fn set_background(&self, on: bool) -> Result<()> {
+        self.db().set_setting("background", on.then_some("on"))
+    }
+
+    /// Whether this version runs for the first time, as after an update.
+    pub fn first_start_of(&self, version: &str) -> Result<bool> {
+        let db = self.db();
+        let first = db.setting("version")?.as_deref() != Some(version);
+        db.set_setting("version", Some(version))?;
+        Ok(first)
     }
 
     /// Checks the token with the server before keeping it.
@@ -549,6 +591,66 @@ impl Core {
             &row.template_name,
             &db.template(id)?,
             &row.design,
+            &serde_json::to_string(&schedule)?,
+            &now(),
+        )
+    }
+
+    /// Writes a report's setup to one file. The Excel template goes along as it is.
+    pub fn share_report(&self, id: i64, path: &Path) -> Result<()> {
+        let bytes = {
+            let db = self.db();
+            let row = db.report(id)?;
+            Shared::new(row.name, row.form_uid, row.form_name, row.template_name, row.design).pack(&db.template(id)?)?
+        };
+        Ok(std::fs::write(path, bytes)?)
+    }
+
+    pub async fn open_shared(&self, path: &Path) -> Result<SharedReport> {
+        let (shared, template) = Shared::unpack(&read_file(path)?)?;
+        Package::open(&template)?;
+        let mine = self.refresh_forms().await?;
+        let here = |uid: &str, name: &str| {
+            let mut same = mine.iter().filter(|f| f.name == name);
+            let only = same.next().filter(|_| same.next().is_none());
+            mine.iter().find(|f| f.uid == uid).or(only).map(|f| f.uid.clone())
+        };
+        Ok(SharedReport {
+            cells: shared.design.sheets.iter().map(|s| s.cells.len() as u32).sum(),
+            forms: (shared.forms().into_iter())
+                .map(|(uid, name)| SharedForm { uid: uid.into(), name: name.into(), here: here(uid, name) })
+                .collect(),
+            name: shared.name,
+            template_name: shared.template_name,
+        })
+    }
+
+    /// `forms`: which form of this account stands for each form of the shared report.
+    pub async fn add_shared(
+        &self,
+        path: &Path,
+        name: &str,
+        forms: &HashMap<String, String>,
+        mut progress: impl FnMut(Progress),
+    ) -> Result<i64> {
+        let name = checked_name(name)?;
+        let (mut shared, template) = Shared::unpack(&read_file(path)?)?;
+        Package::open(&template)?;
+        let mine = |uid: &str| forms.get(uid).cloned().ok_or_else(|| Error::msg("Choose a form first."));
+        shared.form_uid = mine(&shared.form_uid)?;
+        self.form(&shared.form_uid, false, &mut progress).await?;
+        for link in &mut shared.design.links {
+            link.form_uid = mine(&link.form_uid)?;
+            link.form_name = self.form(&link.form_uid, false, &mut progress).await?.info.name;
+        }
+        // Making files by itself is for each person to choose.
+        let schedule = Schedule { time: "17:00".into(), only_new: true, ..Default::default() };
+        self.db().add_report(
+            &name,
+            &shared.form_uid,
+            &shared.template_name,
+            &template,
+            &shared.design,
             &serde_json::to_string(&schedule)?,
             &now(),
         )
@@ -837,6 +939,10 @@ fn read_template(source: &TemplateSource) -> Result<(String, Vec<u8>)> {
             Ok((name.clone(), bytes))
         }
     }
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|_| Error::msg("The file could not be opened. It may have been moved or deleted."))
 }
 
 /// Never replaces a file: people fill in the ones they already have.

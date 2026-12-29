@@ -1,3 +1,4 @@
+mod background;
 pub mod bs_date;
 mod commands;
 pub mod core;
@@ -7,6 +8,7 @@ pub mod kobo;
 pub mod report;
 pub mod schedule;
 pub mod secrets;
+pub mod share;
 pub mod xlsx;
 
 use std::collections::HashMap;
@@ -15,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
 use ts_rs::TS;
 
 use crate::core::{Core, FileInfo};
@@ -34,12 +37,9 @@ pub struct Scheduled {
 pub fn run() {
     tauri::Builder::default()
         // First, so a second start only brings the open window forward.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| background::show_window(app)))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![background::HIDDEN])))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
@@ -54,8 +54,25 @@ pub fn run() {
                 documents.join("Kobo Excel Builder"),
             ));
             app.manage(core.clone());
+            let background = core.background();
+            if background {
+                background::show_tray(app.handle());
+            }
+            // After an update the app starts as it did before, but someone is waiting for it.
+            let updated = core.first_start_of(&app.package_info().version.to_string())?;
+            if updated || !background || !std::env::args().any(|a| a == background::HIDDEN) {
+                background::show_window(app.handle());
+            }
             tauri::async_runtime::spawn(keep_schedule(app.handle().clone(), core));
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<Arc<Core>>().background()
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::status,
@@ -63,6 +80,7 @@ pub fn run() {
             commands::disconnect,
             commands::open_token_page,
             commands::set_output_folder,
+            commands::set_background,
             commands::open_output_folder,
             commands::list_forms,
             commands::get_form,
@@ -76,6 +94,9 @@ pub fn run() {
             commands::set_schedule,
             commands::replace_template,
             commands::duplicate_report,
+            commands::share_report,
+            commands::open_shared,
+            commands::add_shared,
             commands::delete_report,
             commands::suggest_sheet,
             commands::suggest_format,
@@ -87,11 +108,18 @@ pub fn run() {
             commands::show_file,
             commands::forget_file,
         ])
-        .run(tauri::generate_context!())
-        .expect("the app could not start");
+        .build(tauri::generate_context!())
+        .expect("the app could not start")
+        .run(|_app, _event| {
+            // A click on its icon in the Dock.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                background::show_window(_app);
+            }
+        });
 }
 
-/// Makes the files of scheduled reports while the app is open.
+/// Makes the files of scheduled reports while the app is running, with or without its window.
 async fn keep_schedule(app: AppHandle, core: Arc<Core>) {
     // Without internet a report keeps its turn, and is tried again a little later.
     let mut retry: HashMap<i64, Instant> = HashMap::new();
@@ -116,7 +144,9 @@ async fn keep_schedule(app: AppHandle, core: Arc<Core>) {
                 log::warn!("{e}");
             }
             if !files.is_empty() || problem.is_some() {
-                let _ = app.emit("scheduled", Scheduled { report_name: report.name, files, problem });
+                let done = Scheduled { report_name: report.name, files, problem };
+                background::tell(&app, &done);
+                let _ = app.emit("scheduled", done);
             }
         }
     }

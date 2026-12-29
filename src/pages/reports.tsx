@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { CalendarClock, ClipboardList, FileSpreadsheet, Plus, SlidersHorizontal } from "lucide-react"
@@ -5,6 +6,7 @@ import { useMemo } from "react"
 
 import { type Column, DataTable, type Grouping, NameCell, type View } from "@/components/data-table"
 import { LinkButton } from "@/components/link-button"
+import { OpenShared } from "@/components/open-shared"
 import { scheduleText, useReportActions } from "@/components/report-parts"
 import { useRun } from "@/components/run"
 import { Button } from "@/components/ui/button"
@@ -14,6 +16,7 @@ import { queries } from "@/lib/api"
 import type { ReportInfo } from "@/lib/bindings/ReportInfo"
 import { type FilterField, optionsIn } from "@/lib/filters"
 import { capital, moment } from "@/lib/format"
+import { space } from "@/styles/tokens.stylex"
 
 const isReady = (r: ReportInfo) => r.cells > 0
 const isAutomatic = (r: ReportInfo) => r.schedule.every !== "never"
@@ -66,9 +69,12 @@ export function ReportsPage() {
       description="Each report fills one of your Excel files with the answers of a form."
       actions={
         reports.data?.length !== 0 && (
-          <LinkButton to="/new" variant="primary" icon={Plus}>
-            New report
-          </LinkButton>
+          <>
+            <OpenShared />
+            <LinkButton to="/new" variant="primary" icon={Plus}>
+              New report
+            </LinkButton>
+          </>
         )
       }
     >
@@ -93,9 +99,12 @@ export function ReportsPage() {
               icon={FileSpreadsheet}
               title="Make your first report"
               action={
-                <LinkButton to="/new" variant="primary" size="lg" icon={Plus}>
-                  New report
-                </LinkButton>
+                <div {...stylex.props(styles.start)}>
+                  <LinkButton to="/new" variant="primary" size="lg" icon={Plus}>
+                    New report
+                  </LinkButton>
+                  <OpenShared size="lg" />
+                </div>
               }
             >
               Choose a form and the Excel file you already use. Show once where each answer goes, and from then on one click fills it.
@@ -120,3 +129,7 @@ function Action({ report }: { report: ReportInfo }) {
     </LinkButton>
   )
 }
+
+const styles = stylex.create({
+  start: { display: "flex", flexWrap: "wrap", justifyContent: "center", gap: space[2] },
+})

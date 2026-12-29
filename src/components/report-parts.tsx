@@ -2,19 +2,21 @@
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { Copy, PencilLine, SlidersHorizontal, Trash2 } from "lucide-react"
+import { save } from "@tauri-apps/plugin-dialog"
+import { Copy, PencilLine, Share2, SlidersHorizontal, Trash2 } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/controls"
 import { Confirm, Dialog } from "@/components/ui/dialog"
 import type { MenuEntry } from "@/components/ui/menu"
+import { Notice } from "@/components/ui/feedback"
 import { toast } from "@/components/ui/toast"
 import { api, queries } from "@/lib/api"
 import type { ReportInfo } from "@/lib/bindings/ReportInfo"
 import type { Schedule } from "@/lib/bindings/Schedule"
 import { clock } from "@/lib/format"
-import { space } from "@/styles/tokens.stylex"
+import { colors, font, space } from "@/styles/tokens.stylex"
 
 export const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
@@ -25,7 +27,7 @@ export function scheduleText(s: Schedule): string | null {
   return null
 }
 
-type Asking = { what: "rename" | "delete"; report: ReportInfo }
+type Asking = { what: "rename" | "delete" | "share"; report: ReportInfo }
 
 /** What can be done with a report, for its menu, and the windows that some of it opens. */
 export function useReportActions({ onDeleted }: { onDeleted?: () => void } = {}): { menuOf: (report: ReportInfo) => MenuEntry[]; windows: ReactNode } {
@@ -64,12 +66,14 @@ export function useReportActions({ onDeleted }: { onDeleted?: () => void } = {})
       { label: "Set up", icon: SlidersHorizontal, onClick: () => void navigate({ to: "/reports/$id/design", params: { id: r.id } }) },
       { label: "Rename", icon: PencilLine, onClick: () => setAsking({ what: "rename", report: r }) },
       { label: "Make a copy", icon: Copy, onClick: () => duplicate.mutate(r) },
+      { label: "Share the setup", icon: Share2, onClick: () => setAsking({ what: "share", report: r }) },
       "separator",
       { label: "Delete", icon: Trash2, danger: true, onClick: () => setAsking({ what: "delete", report: r }) },
     ],
     windows: report && (
       <>
         <RenameDialog key={`${report.id}-${report.name}`} report={report} open={asking?.what === "rename"} onClose={close} />
+        <ShareDialog report={report} open={asking?.what === "share"} onClose={close} />
         <Confirm
           open={asking?.what === "delete"}
           onClose={close}
@@ -82,6 +86,42 @@ export function useReportActions({ onDeleted }: { onDeleted?: () => void } = {})
       </>
     ),
   }
+}
+
+function ShareDialog({ report, open, onClose }: { report: ReportInfo; open: boolean; onClose: () => void }) {
+  const share = useMutation({
+    mutationFn: async () => {
+      const path = await save({
+        title: "Save the shared report",
+        defaultPath: `${report.name.replace(/[\\/:*?"<>|]/g, " ").trim()}.koboreport`,
+        filters: [{ name: "Shared report", extensions: ["koboreport"] }],
+      })
+      if (path) await api.shareReport(report.id, path)
+      return !!path
+    },
+    onSuccess: (saved) => {
+      if (!saved) return
+      onClose()
+      toast.done(`“${report.name}” was saved`, { description: "Send the file to your colleague." })
+    },
+    onError: (e) => toast.problem(e),
+  })
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={`Share “${report.name}”`}
+      description="Makes one file with the setup of this report. A colleague opens it on the Reports page of their app."
+      footer={
+        <Button variant="primary" pending={share.isPending} onClick={() => share.mutate()}>
+          Save the file
+        </Button>
+      }
+    >
+      <Notice tone="warn">Your Excel file “{report.templateName}” goes along as it is, with any names or numbers already written in it.</Notice>
+      <p {...stylex.props(styles.about)}>Submissions, created files and your token are not in it. Your colleague needs their own KoboToolbox account that can see the form.</p>
+    </Dialog>
+  )
 }
 
 function RenameDialog({ report, open, onClose }: { report: ReportInfo; open: boolean; onClose: () => void }) {
@@ -118,5 +158,6 @@ function RenameDialog({ report, open, onClose }: { report: ReportInfo; open: boo
 
 const styles = stylex.create({
   form: { display: "flex", flexDirection: "column", gap: space[4] },
+  about: { fontSize: font.ui, lineHeight: 1.55, color: colors.mutedForeground },
   submit: { alignSelf: "flex-end" },
 })
