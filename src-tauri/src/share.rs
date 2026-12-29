@@ -1,4 +1,4 @@
-//! A report's setup in one file, for a colleague: a zip with the design and the Excel template.
+//! A report's setup in one file, for a colleague: a zip with the design and the Excel or Word template.
 //! It holds no submissions and no token.
 
 use std::io::{Cursor, Read, Write};
@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::report::model::Design;
 
 /// Raised when an older app could no longer read the file.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// The file comes from outside: a small one could unpack to more than the memory holds.
 const LARGEST: u64 = 100 * 1024 * 1024;
 
@@ -27,7 +27,13 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(name: String, form_uid: String, form_name: String, template_name: String, design: Design) -> Self {
+    pub fn new(name: String, form_uid: String, form_name: String, template_name: String, mut design: Design) -> Self {
+        // What was written into the last file is about its people, and stays here.
+        if let Some(word) = &mut design.word {
+            word.written.clear();
+            word.without.clear();
+            word.chosen.clear();
+        }
         Self { format: FORMAT, name, form_uid, form_name, template_name, design }
     }
 

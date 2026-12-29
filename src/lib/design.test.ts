@@ -1,10 +1,45 @@
 import { describe, expect, it } from "vitest"
 
+import type { Ask } from "./bindings/Ask"
 import type { Design } from "./bindings/Design"
 import type { Layout } from "./bindings/Layout"
 import type { SheetView } from "./bindings/SheetView"
-import { autoPart, drop, fieldPart, keptText, landing, listAt, moveCell, removeLink, setGroup, setListRows, sheetIn, splitAs, splitBy, textPart, whereUsed, zoneOf } from "./design"
+import type { WordView } from "./bindings/WordView"
+import {
+  autoPart,
+  blankFormat,
+  drop,
+  dropInBlank,
+  fieldPart,
+  fileColumns,
+  fileOf,
+  inTable,
+  keptText,
+  landing,
+  listAt,
+  moveCell,
+  partDesign,
+  pasteRows,
+  removeLink,
+  setBlank,
+  setGroup,
+  setListRows,
+  setWord,
+  sheetIn,
+  splitAs,
+  splitBy,
+  sumNames,
+  textPart,
+  unknownNames,
+  whereInWord,
+  whereUsed,
+  wordOf,
+  writeRows,
+  writtenRows,
+  zoneOf,
+} from "./design"
 import { cellName, clock, columnName, moment, parseCell } from "./format"
+import type { Question } from "./questions"
 
 const cell = (col: number, text: string, span?: [number, number]) => ({ col, text, style: 0, span })
 const view: SheetView = {
@@ -22,7 +57,7 @@ const view: SheetView = {
   ],
 }
 const layout: Layout = { header: [4, 5], row: 6, lastRow: 9, headRow: null }
-const empty: Design = { sheets: [], language: 0, split: { kind: "oneFile" }, fileName: [], links: [] }
+const empty: Design = { sheets: [], language: 0, split: { kind: "oneFile" }, fileName: [], links: [], word: null }
 
 describe("cells", () => {
   it("names cells as Excel does", () => {
@@ -127,4 +162,89 @@ it("says when something happened", () => {
   expect(moment(iso(new Date(2026, 11, 28, 23, 59)), now)).toBe(`yesterday ${clock("23:59")}`)
   expect(moment(iso(new Date(2026, 10, 2, 9, 5)), now)).toBe("2 Nov 2026")
   expect(moment(null, now)).toBe("")
+})
+
+describe("Word files", () => {
+  const blank = (id: string, name: string, part: string | null = null, picture = false) => ({ id, name, part, picture })
+  const letter: WordView = {
+    header: [],
+    body: [],
+    footer: [],
+    pictures: [],
+    width: 600,
+    nepali: true,
+    blanks: [
+      blank("मिति", "मिति"),
+      blank("कुल लागत", "कुल लागत"),
+      blank("कार्यक्रम|कार्यक्रम", "कार्यक्रम", "कार्यक्रम"),
+      blank("कार्यक्रम|नाम|नाम", "नाम", "कार्यक्रम|नाम"),
+      blank("कार्यक्रम|नाम|रकम", "रकम", "कार्यक्रम|नाम"),
+      blank("picture|picture", "picture", "picture", true),
+    ],
+    parts: [
+      { id: "कार्यक्रम", part: null, rows: false, copies: 5, nested: true },
+      { id: "कार्यक्रम|नाम", part: "कार्यक्रम", rows: true, copies: 3, nested: false },
+      { id: "picture", part: null, rows: false, copies: 4, nested: false },
+    ],
+  }
+  const at = (id: string) => letter.blanks.find((b) => b.id === id) ?? blank("", "")
+  const question = (key: string, kind: Question["field"]["kind"], repeat: string | null = null) => ({ key, label: key, field: { key, name: key, kind, repeat, choices: [] }, sample: "", formUid: "a" }) as unknown as Question
+  const dropped = (id: string, q: Question, design = empty) => dropInBlank(design, letter, at(id), fieldPart(q.key), q)
+
+  it("repeats a part once a question lands in it", () => {
+    expect(partDesign(letter, wordOf(empty), "कार्यक्रम|नाम").each.kind).toBe("written")
+    expect(partDesign(letter, wordOf(empty), "कार्यक्रम").each.kind).toBe("asIs")
+    const row = dropped("कार्यक्रम|नाम|नाम", question("name", "text"))
+    expect(row.repeated).toEqual({ each: { kind: "submission" }, mostFirst: false, atMost: null })
+    // The second question leaves it as it is.
+    expect(dropped("कार्यक्रम|नाम|रकम", question("cost", "number"), row.design).repeated).toBeNull()
+    expect(dropped("कार्यक्रम|नाम|नाम", question("crops/name", "text", "crops")).repeated?.each).toEqual({ kind: "entry", repeat: "crops" })
+    expect(dropped("कार्यक्रम|कार्यक्रम", question("programme", "selectOne")).repeated).toMatchObject({ each: { kind: "value", key: "programme" }, mostFirst: true })
+    expect(dropped("picture|picture", question("photo", "photo")).repeated).toMatchObject({ each: { kind: "submission" }, atMost: 4 })
+    expect(dropped("मिति", question("day", "date")).repeated).toBeNull()
+  })
+
+  it("writes an answer the way the blank is named", () => {
+    const format = (id: string, kind: Question["field"]["kind"], one = false) => blankFormat(letter, at(id), question("x", kind), one)
+    expect(format("मिति", "date")).toEqual({ digits: "nepali", date: "bsFull", pick: "largest" })
+    expect(format("कुल लागत", "number")).toEqual({ digits: "nepali", writeAs: "money", pick: "sum" })
+    expect(format("कार्यक्रम|नाम|नाम", "text", true)).toEqual({ digits: "nepali" })
+    expect(format("picture|picture", "photo")).toEqual({ photo: true })
+    expect(blankFormat({ ...letter, nepali: false }, blank("start date", "start date"), question("x", "date"), false)).toEqual({ date: "dayFirst", pick: "smallest" })
+  })
+
+  it("calculates with the blanks around", () => {
+    expect(sumNames(letter, at("कार्यक्रम|नाम|रकम"))).toEqual(["नाम", "कार्यक्रम", "मिति", "कुल लागत"])
+    expect(sumNames(letter, at("कुल लागत"))).toEqual(["मिति"])
+    expect(unknownNames("[कुल लागत] * 50% - [ अग्रिम ]", ["कुल लागत"])).toEqual(["अग्रिम"])
+  })
+
+  it("asks for short things in one table for all files", () => {
+    const ask = (path: string, more = {}) => ({ path, name: path.split("|").pop(), long: false, rows: [], photos: [], choices: [], ...more }) as unknown as Ask
+    const asks = [ask("मिति"), ask("@1|लागत"), ask("@1|रोहवर"), ask("@1|कारण", { long: true }), ask("@2|लागत"), ask("@2|photo", { photos: [{}] })]
+    expect(fileColumns(asks).map((c) => c.name)).toEqual(["लागत", "रोहवर"])
+    expect(asks.filter((a) => !inTable(a)).map((a) => fileOf(a.path))).toEqual(["", "@1|", "@2|"])
+  })
+
+  it("keeps the rows people write", () => {
+    const names = ["नाम", "पद"]
+    const written = writeRows({ सुझाव: "x", "नाम@2|नाम": "old" }, "नाम@", names, [["राम", ""], ["", ""], ["सीता", "अधिकृत"]])
+    expect(written).toEqual({ सुझाव: "x", "नाम@1|नाम": "राम", "नाम@3|नाम": "सीता", "नाम@3|पद": "अधिकृत" })
+    expect(writtenRows(written, "नाम@", names)).toEqual([["राम", ""], ["", ""], ["सीता", "अधिकृत"]])
+    expect(pasteRows([["", ""]], "राम\tअधिकृत\textra\r\nसीता\r\n", 0, 0, 2)).toEqual([["राम", "अधिकृत"], ["सीता", ""]])
+    expect(pasteRows([["क", "ख"]], "ग\nघ", 0, 1, 2)).toEqual([["क", "ग"], ["", "घ"]])
+  })
+
+  it("forgets a linked form", () => {
+    const mine = fieldPart("name", { otherwise: "l1:name" })
+    const design = setBlank(setBlank(empty, "मिति", [fieldPart("l1:day")]), "कुल लागत", [mine])
+    const linked = setWord({ ...design, links: [{ id: "l1", formUid: "b", formName: "B", thisKey: "id", otherKey: "id" }] }, {
+      parts: { कार्यक्रम: { each: { kind: "value", key: "l1:x" }, mostFirst: true, atMost: null } },
+      filters: [{ key: "l1:x", op: "is", value: "1" }],
+    })
+    const word = wordOf(removeLink(linked, "l1"))
+    expect([word.blanks, word.parts, word.filters]).toEqual([{ "कुल लागत": { parts: [fieldPart("name")] } }, {}, []])
+    expect([...whereInWord(word)]).toEqual([["name", 1]])
+    expect(setBlank(removeLink(linked, "l1"), "कुल लागत", []).word?.blanks).toEqual({})
+  })
 })

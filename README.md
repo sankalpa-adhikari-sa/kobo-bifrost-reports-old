@@ -1,15 +1,15 @@
 # Kobo Excel Builder
 
-A desktop app that writes KoboToolbox submissions into the Excel files your office already uses.
+A desktop app that writes KoboToolbox submissions into the Excel and Word files your office already uses.
 
-You give it your own Excel file once and show which answer goes into which cell. After that, one click makes a new, filled file. Headings, merged cells, borders, formulas and the lines for signatures stay as they are.
+You give it your own file once and show which answer goes where. After that, one click makes a new, filled file. Headings, merged cells, borders, formulas and the lines for signatures stay as they are.
 
 ## Using the app
 
 1. **Connect.** Choose your KoboToolbox server and paste your API token. The app has a button that opens the page where you find it.
-2. **Make a report.** Choose the form, then the Excel file you fill in by hand today.
-3. **Set it up.** The app fills in the columns it recognises. For the rest, drag a question onto a cell, or click a cell and then a question. **See the result** shows the finished file before you make it.
-4. **Create Excel file.** If some answers look odd, the app says so first. New files go to `Documents/Kobo Excel Builder`. A file that is already there is never replaced.
+2. **Make a report.** Choose the form, then the Excel or Word file you fill in by hand today.
+3. **Set it up.** The app fills in the columns it recognises. For the rest, drag a question onto a cell or a blank, or click the place first and then the question. **See the result** shows the finished file before you make it.
+4. **Create Excel file** or **Create Word file.** If some answers look odd, the app says so first. New files go to `Documents/Kobo Excel Builder`. A file that is already there is never replaced.
 
 What a report can also do:
 
@@ -29,6 +29,24 @@ What a report can also do:
 | The same report for a colleague | **Share the setup** in the report's menu, then **Open a shared report** on their Reports page |
 | All reports on a new computer, or safe if this one breaks | **Save a backup** and **Open a backup** in **Settings** |
 
+### Word files
+
+In the Word file, put everything that changes in square brackets, such as `[Applicant's name]`. Save it as `.docx` or `.dotx`.
+
+- The app fills in the blanks it can find an answer for. It asks for the others before it makes a file, and remembers what you wrote for the next time. A blank you leave empty stays yellow, so you can also finish it in Word.
+- A part that is there several times is written as often as it is needed: rows of a table, a chapter for each programme, a photo with its caption.
+- A letter to one person becomes one file for each submission. You choose who gets one. What is different in each letter can be typed or pasted from Excel.
+- Blanks can be worked out from other blanks, such as a grant of 50%, and amounts can be written in words in Nepali.
+
+| You want | Where |
+| --- | --- |
+| Another answer, a fixed text or a calculation in a blank | Click the blank |
+| To say what a table or chapter is repeated for | Click the label above it |
+| Only some submissions, such as one month or one programme | **Submissions**, or the page that opens before a file is made |
+| To leave out a line you do not need this time | **Leave this line out** on that page |
+
+A template can bring its own calculation: select the blank's content control in Word, open **Properties** on the **Developer** tab, and write it as the **Tag**, such as `=[Total cost]*50%`.
+
 Good to know:
 
 - The app only reads from KoboToolbox. It never changes anything there. Your corrections are kept on this computer and count for every report made here.
@@ -36,10 +54,10 @@ Good to know:
 - Your token is kept in the password store of your computer. If there is none, it is in a file that only your user account can read, and Settings says so.
 - Downloaded submissions stay on your computer, so you can also make files without internet. **Disconnect** in Settings removes them, the photos, your corrections and the token. Save a backup first if you want to keep the corrections.
 - Automatic files are made while the app is running. **Keep working when the window is closed** starts it with the computer and leaves it running, with an icon by the clock. If it was not running at the time, the file is made when it starts.
-- A shared report holds the setup and your Excel file as it is, with anything already written in it. It holds no submissions and no token.
-- A backup holds all reports with their Excel files, and your corrections, so it can hold answers about people. It holds no token, no photos and no other submissions.
-- Photos are made smaller to keep the Excel file small, and the place where they were taken is removed from them. When a photo has not arrived in KoboToolbox yet, its file name is written instead.
-- Excel files must be `.xlsx` or `.xlsm`. Open an old `.xls` file in Excel and save it as `.xlsx` first.
+- A shared report holds the setup and your Excel or Word file as it is, with anything already written in it. It holds no submissions and no token.
+- A backup holds all reports with their files, and your corrections, so it can hold answers about people. It holds no token, no photos and no other submissions.
+- Photos are made smaller to keep the files small, and the place where they were taken is removed from them. When a photo has not arrived in KoboToolbox yet, its file name is written instead.
+- Excel files must be `.xlsx` or `.xlsm`, and Word files `.docx`, `.docm`, `.dotx` or `.dotm`. Open an old `.xls` or `.doc` file and save it in the new format first.
 
 ## Development
 
@@ -61,6 +79,7 @@ cd src-tauri && cargo test
 | `src/lib/design.ts` | What dropping, moving and grouping do to a report's design |
 | `src-tauri/src/kobo` | KoboToolbox: requests, forms and answers. All of them go through Rust, because KoboToolbox does not accept requests from a web page |
 | `src-tauri/src/report` | From submissions and a design to values, and recognising columns |
+| `src-tauri/src/docx` | Finding the blanks and repeated parts of Word files, and filling them |
 | `src-tauri/src/xlsx` | Reading and filling Excel files. Everything the app does not touch is kept as it was |
 | `src-tauri/src/core.rs` | What the app can do; `commands.rs` offers it to the page |
 

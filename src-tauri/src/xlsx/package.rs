@@ -1,4 +1,5 @@
-//! The zip around an Excel file: its parts, how they point at each other, and saving them again.
+//! The zip around an Excel or Word file: its parts, how they point at each other, and saving them
+//! again.
 
 use std::io::{Cursor, Read, Write};
 
@@ -34,14 +35,14 @@ impl Package {
     pub fn open(bytes: &[u8]) -> Result<Self> {
         if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
             return Err(Error::bad_template(
-                "it is in the old Excel format (.xls) or locked with a password. Open it in Excel, remove any password and save it as .xlsx",
+                "it is in an old format (.xls or .doc) or locked with a password. Open it in Excel or Word, remove any password and save it as .xlsx or .docx",
             ));
         }
         if bytes.len() > MAX_FILE {
             return Err(Error::bad_template("it is larger than 60 MB"));
         }
         let mut zip =
-            ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::bad_template("it is not an Excel file"))?;
+            ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::bad_template("it is not an Excel or Word file"))?;
         let mut parts = Vec::with_capacity(zip.len());
         let mut total = 0u64;
         for i in 0..zip.len() {
@@ -63,8 +64,23 @@ impl Package {
             parts.push((name, data));
         }
         let package = Self { parts };
-        package.workbook_path()?;
+        if !package.is_word() {
+            package.workbook_path()?;
+        }
         Ok(package)
+    }
+
+    pub fn is_word(&self) -> bool {
+        self.document_path().is_ok()
+    }
+
+    /// The part with the text of a Word file.
+    pub fn document_path(&self) -> Result<String> {
+        self.relationships("")?
+            .into_iter()
+            .find(|r| r.kind == "officeDocument" && r.target.ends_with(".xml") && r.target.contains("document"))
+            .map(|r| r.target)
+            .ok_or_else(|| Error::bad_template("it is not a Word document (.docx)"))
     }
 
     pub fn save(&self) -> Result<Vec<u8>> {
@@ -116,7 +132,7 @@ impl Package {
             .into_iter()
             .find(|r| r.kind == "officeDocument" && r.target.ends_with(".xml") && r.target.contains("workbook"))
             .map(|r| r.target)
-            .ok_or_else(|| Error::bad_template("it is not an Excel workbook (.xlsx)"))
+            .ok_or_else(|| Error::bad_template("it is not an Excel workbook (.xlsx) or a Word document (.docx)"))
     }
 
     /// The parts `part` points at; `""` is the package itself. Targets come back as full part names.
@@ -237,14 +253,16 @@ impl Package {
         Ok(())
     }
 
-    /// A template file (.xltx) opens as "a new copy of"; a report should open as itself.
-    pub fn make_plain_workbook(&mut self) -> Result<()> {
+    /// A template file (.xltx, .dotx) opens as "a new copy of"; a report should open as itself.
+    pub fn make_plain(&mut self) -> Result<()> {
         self.edit("[Content_Types].xml", |root| {
             root.walk_mut(&mut |e| {
                 if let Some(kind) = e.attr("ContentType") {
                     let plain = kind
                         .replace("spreadsheetml.template.main", "spreadsheetml.sheet.main")
-                        .replace("ms-excel.template.macroEnabled", "ms-excel.sheet.macroEnabled");
+                        .replace("ms-excel.template.macroEnabled", "ms-excel.sheet.macroEnabled")
+                        .replace("wordprocessingml.template.main", "wordprocessingml.document.main")
+                        .replace("ms-word.template.macroEnabledTemplate", "ms-word.document.macroEnabled");
                     if plain != kind {
                         e.set_attr("ContentType", plain);
                     }

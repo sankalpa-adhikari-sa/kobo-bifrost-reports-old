@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { CalendarClock, FileSpreadsheet, FileX2, FolderOpen, ListX, MousePointerClick } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
 
+import { fileKind, isWordFile } from "@/components/file-kind"
 import { type Column, DataTable, type Grouping, NameCell, type View } from "@/components/data-table"
 import { Button } from "@/components/ui/button"
 import { Pill, Tile } from "@/components/ui/feedback"
@@ -18,7 +19,7 @@ const columns: Column<FileInfo>[] = [
     id: "name",
     label: "File",
     sort: (f) => f.name,
-    cell: (f) => <NameCell tile={<Tile icon={f.missing ? FileX2 : FileSpreadsheet} tone={f.missing ? "warn" : "good"} />} name={f.name} about={f.missing && "Moved or deleted"} />,
+    cell: (f) => <NameCell tile={<Tile icon={f.missing ? FileX2 : fileKind(isWordFile(f.name)).icon} tone={f.missing ? "warn" : "good"} />} name={f.name} about={f.missing && "Moved or deleted"} />,
   },
   { id: "report", label: "Report", width: "20%", from: 720, sort: (f) => f.reportName, cell: (f) => f.reportName },
   { id: "created", label: "Created", width: 144, sort: (f) => f.createdAt, downFirst: true, cell: (f) => capital(moment(f.createdAt)) },
@@ -80,7 +81,7 @@ export function FilesTable({ files, ofReport = false, title, empty }: { files: r
       groupings={ofReport ? groupings.slice(0, 1) : groupings}
       defaultGroup={ofReport ? "" : "day"}
       menu={(f) => [
-        { label: "Open", icon: FileSpreadsheet, disabled: f.missing, onClick: () => void api.openFile(f.id).catch(toast.problem) },
+        { label: "Open", icon: fileKind(isWordFile(f.name)).icon, disabled: f.missing, onClick: () => void api.openFile(f.id).catch(toast.problem) },
         { label: "Show in folder", icon: FolderOpen, disabled: f.missing, onClick: () => void api.showFile(f.id).catch(toast.problem) },
         "separator",
         { label: "Take off this list", icon: ListX, onClick: () => forget.mutate(f.id) },

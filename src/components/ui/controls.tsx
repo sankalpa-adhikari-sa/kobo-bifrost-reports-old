@@ -8,7 +8,7 @@ import { ToggleGroup } from "@base-ui/react/toggle-group"
 import * as stylex from "@stylexjs/stylex"
 import type { LucideIcon } from "lucide-react"
 import { Check, ChevronDown, Search, X } from "lucide-react"
-import { type ComponentProps, type ReactNode, useRef } from "react"
+import { type ComponentProps, type ReactNode, useRef, useState } from "react"
 
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -40,6 +40,34 @@ type InputProps = Omit<ComponentProps<typeof InputPrimitive>, "style" | "classNa
 
 export function Input({ style, ...props }: InputProps) {
   return <InputPrimitive spellCheck={false} autoComplete="off" {...props} {...stylex.props(styles.control, style)} />
+}
+
+/** An empty one says so: some systems show today in it, as if that were chosen. */
+export function DateInput({ value, onValueChange, empty, ...props }: { value: string; onValueChange: (value: string) => void; empty: string; "aria-label"?: string }) {
+  const [editing, setEditing] = useState(false)
+  const bare = !value && !editing
+  return (
+    <div {...stylex.props(styles.date)}>
+      <Input type="date" value={value} onValueChange={onValueChange} onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} style={[styles.dateControl, bare && styles.dateBare]} {...props} />
+      {bare && (
+        <span aria-hidden {...stylex.props(styles.dateEmpty)}>
+          {empty}
+        </span>
+      )}
+      {value && (
+        <button type="button" aria-label="Empty this date" onClick={() => onValueChange("")} {...stylex.props(styles.searchClear)}>
+          <X size={13} aria-hidden />
+        </button>
+      )}
+    </div>
+  )
+}
+
+type AreaProps = Omit<ComponentProps<"textarea">, "style" | "className"> & { onValueChange: (value: string) => void }
+
+/** For whole sentences; it grows with them. */
+export function TextArea({ onValueChange, ...props }: AreaProps) {
+  return <FieldPrimitive.Control render={<textarea rows={2} spellCheck={false} {...props} onChange={(e) => onValueChange(e.target.value)} />} {...stylex.props(styles.control, styles.area)} />
 }
 
 type SearchProps = {
@@ -224,6 +252,11 @@ const styles = stylex.create({
     opacity: { default: 1, ":disabled": 0.5, ":is([data-disabled])": 0.5 },
     "::placeholder": { color: colors.mutedForeground },
   },
+  date: { position: "relative", display: "flex", alignItems: "center" },
+  dateControl: { paddingInlineEnd: 30 },
+  dateBare: { color: "transparent" },
+  dateEmpty: { position: "absolute", insetInlineStart: 11, fontSize: font.ui, color: colors.mutedForeground, pointerEvents: "none" },
+  area: { height: "auto", minHeight: 58, paddingBlock: 6, lineHeight: 1.55, resize: "vertical", fieldSizing: "content" },
   search: { position: "relative", display: "flex", alignItems: "center" },
   searchIcon: { position: "absolute", insetInlineStart: 10, color: colors.mutedForeground, pointerEvents: "none" },
   searchControl: {

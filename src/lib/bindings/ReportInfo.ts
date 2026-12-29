@@ -3,6 +3,14 @@ import type { Schedule } from "./Schedule";
 
 export type ReportInfo = { id: number, name: string, formUid: string, formName: string, templateName: string, schedule: Schedule, createdAt: string, lastFileAt: string | null, 
 /**
- * Cells that get an answer; a report without any is not ready.
+ * It makes Word files, not Excel files.
  */
-cells: number, };
+word: boolean, 
+/**
+ * Cells or blanks that are filled by themselves.
+ */
+cells: number, 
+/**
+ * Files can be made. In a Word file people can write everything themselves.
+ */
+ready: boolean, };

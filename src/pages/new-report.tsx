@@ -95,7 +95,7 @@ export function NewReportPage() {
 
         <form.Subscribe selector={(s) => !!s.values.template}>
           {(done) => (
-            <Step n={2} done={done} title="Which Excel file should be filled?">
+            <Step n={2} done={done} title="Which file should be filled?">
               <form.Field name="template">
                 {(field) => (
                   <TemplateDrop

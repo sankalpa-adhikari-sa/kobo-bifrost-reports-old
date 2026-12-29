@@ -5,6 +5,7 @@ import { CalendarClock, ClipboardList, FileSpreadsheet, Plus, SlidersHorizontal 
 import { useMemo } from "react"
 
 import { type Column, DataTable, type Grouping, NameCell, type View } from "@/components/data-table"
+import { fileKind } from "@/components/file-kind"
 import { LinkButton } from "@/components/link-button"
 import { OpenShared } from "@/components/open-shared"
 import { scheduleText, useReportActions } from "@/components/report-parts"
@@ -18,7 +19,7 @@ import { type FilterField, optionsIn } from "@/lib/filters"
 import { capital, moment } from "@/lib/format"
 import { space } from "@/styles/tokens.stylex"
 
-const isReady = (r: ReportInfo) => r.cells > 0
+const isReady = (r: ReportInfo) => r.ready
 const isAutomatic = (r: ReportInfo) => r.schedule.every !== "never"
 const formOf = (r: ReportInfo) => r.formName
 const howOften = (r: ReportInfo) => ({ never: "Only when I click", hour: "Every hour", day: "Every day", week: "Every week" })[r.schedule.every]
@@ -29,7 +30,7 @@ const columns: Column<ReportInfo>[] = [
     id: "name",
     label: "Report",
     sort: (r) => r.name,
-    cell: (r) => <NameCell tile={<Tile icon={FileSpreadsheet} tone={isReady(r) ? "good" : "warn"} />} name={r.name} about={isReady(r) ? r.templateName : "Not set up yet"} />,
+    cell: (r) => <NameCell tile={<Tile icon={fileKind(r.word).icon} tone={isReady(r) ? "good" : "warn"} />} name={r.name} about={isReady(r) ? r.templateName : "Not set up yet"} />,
   },
   { id: "form", label: "Form", width: "17%", from: 760, sort: formOf, cell: formOf },
   {
@@ -66,7 +67,7 @@ export function ReportsPage() {
   return (
     <Page
       title="Reports"
-      description="Each report fills one of your Excel files with the answers of a form."
+      description="Each report fills one of your Excel or Word files with the answers of a form."
       actions={
         reports.data?.length !== 0 && (
           <>
@@ -107,7 +108,7 @@ export function ReportsPage() {
                 </div>
               }
             >
-              Choose a form and the Excel file you already use. Show once where each answer goes, and from then on one click fills it.
+              Choose a form and the Excel or Word file you already use. Show once where each answer goes, and from then on one click fills it.
             </Empty>
           }
         />
@@ -120,8 +121,8 @@ export function ReportsPage() {
 function Action({ report }: { report: ReportInfo }) {
   const run = useRun()
   return isReady(report) ? (
-    <Button size="sm" icon={FileSpreadsheet} onClick={() => run(report)}>
-      Create Excel file
+    <Button size="sm" icon={fileKind(report.word).icon} onClick={() => run(report)}>
+      Create {fileKind(report.word).name} file
     </Button>
   ) : (
     <LinkButton size="sm" to="/reports/$id/design" params={{ id: report.id }} icon={SlidersHorizontal}>

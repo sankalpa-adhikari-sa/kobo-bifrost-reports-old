@@ -1,4 +1,4 @@
-//! What a person sets up once: which answers go where in their Excel file.
+//! What a person sets up once: which answers go where in their Excel or Word file.
 
 use std::collections::BTreeMap;
 
@@ -17,6 +17,64 @@ pub struct Design {
     pub file_name: Vec<Part>,
     /// Other forms whose answers are added to each submission.
     pub links: Vec<Link>,
+    /// For a Word file, which has no sheets.
+    pub word: Option<WordDesign>,
+}
+
+/// What goes into the blanks of a Word template (docx/template.rs finds them). A blank that is not
+/// in here is asked for every time a file is made.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct WordDesign {
+    pub filters: Vec<Filter>,
+    pub sort: Vec<Sort>,
+    pub newest_per: Option<String>,
+    /// By the blank's id.
+    pub blanks: BTreeMap<String, CellContent>,
+    /// By the part's id: what the template's repeated parts are repeated for.
+    pub parts: BTreeMap<String, PartDesign>,
+    /// Blanks outside of parts that are asked for anew for every file, when one run makes several.
+    pub per_file: Vec<String>,
+    /// What people wrote into the other blanks, kept for the next file. By the blank's id with
+    /// what its parts are about in it: `कार्यक्रम@seeds|सुझाव`.
+    pub written: BTreeMap<String, String>,
+    /// Blanks whose whole line is left out, named like the written ones.
+    pub without: Vec<String>,
+    /// Of a part with photos: which of its copies someone chose, by the part's name as above.
+    pub chosen: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct PartDesign {
+    pub each: Each,
+    /// For different answers: the one most submissions have comes first.
+    pub most_first: bool,
+    /// Photos to show when nobody chose any.
+    pub at_most: Option<u32>,
+}
+
+/// What a part of a Word template is written again for.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+#[ts(export)]
+pub enum Each {
+    /// People write its rows themselves.
+    #[default]
+    Written,
+    Submission,
+    /// Every different answer to a question; every choice when it takes several.
+    Value {
+        key: String,
+    },
+    /// Every entry of a repeating group.
+    Entry {
+        repeat: String,
+    },
+    /// It stays as the template has it.
+    AsIs,
 }
 
 /// How many files one run makes.
@@ -148,6 +206,12 @@ pub enum Part {
         #[serde(default)]
         format: Format,
     },
+    /// Worked out from other blanks of a Word file: `[total cost] * 50%`.
+    Sum {
+        formula: String,
+        #[serde(default)]
+        format: Format,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -163,6 +227,8 @@ pub enum Auto {
     /// क, ख, ग… for the groups.
     GroupLetter,
     Count,
+    /// In a Word file: which rows of its list these submissions are in, "1, 4, 5".
+    InRows,
     Today,
 }
 
@@ -183,6 +249,10 @@ pub struct Format {
     pub picked: Option<String>,
     /// Between several answers; a comma when not set.
     pub separator: Option<String>,
+    /// Between the last two of them, as "and".
+    pub last_separator: Option<String>,
+    /// Another question to take the answer of, when this one has none.
+    pub otherwise: Option<String>,
     /// Written when there is no answer.
     pub empty: String,
     /// In a cell that stands for many submissions: which of their answers to write.
@@ -201,6 +271,10 @@ pub enum WriteAs {
     Auto,
     Text,
     Number,
+    /// 1,49,589.00
+    Money,
+    /// एक लाख उनन्चास हजार पाँच सय उनान्नब्बे रुपैया
+    Words,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -216,8 +290,14 @@ pub enum DateStyle {
     DayFirst,
     /// 2083/9/14
     Bs,
+    /// 2083/09/14
+    BsFull,
     /// 14 पुस 2083
     BsLong,
+    /// पुस, 2083
+    BsMonth,
+    /// The financial year it is in: 2083/084
+    BsYear,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -269,10 +349,46 @@ pub enum AreaUnit {
     Hectare,
 }
 
+/// Which submissions are used, and in which order.
+#[derive(Debug, Clone, Copy)]
+pub struct Choice<'a> {
+    pub filters: &'a [Filter],
+    pub sort: &'a [Sort],
+    pub newest_per: Option<&'a str>,
+}
+
+impl<'a> From<&'a ListDesign> for Choice<'a> {
+    fn from(l: &'a ListDesign) -> Self {
+        Self { filters: &l.filters, sort: &l.sort, newest_per: l.newest_per.as_deref().filter(|k| !k.is_empty()) }
+    }
+}
+
+impl<'a> From<&'a WordDesign> for Choice<'a> {
+    fn from(w: &'a WordDesign) -> Self {
+        Self { filters: &w.filters, sort: &w.sort, newest_per: w.newest_per.as_deref().filter(|k| !k.is_empty()) }
+    }
+}
+
 impl Design {
+    fn contents(&self) -> impl Iterator<Item = &CellContent> {
+        let word = self.word.iter().flat_map(|w| w.blanks.values());
+        self.sheets.iter().flat_map(|s| s.cells.values()).chain(word)
+    }
+
     /// Whether any cell shows a photo, so nothing is downloaded for the others.
     pub fn has_photos(&self) -> bool {
-        self.sheets.iter().flat_map(|s| s.cells.values()).any(|c| c.shows_photo())
+        self.contents().any(CellContent::shows_photo)
+    }
+
+    /// Cells or blanks that get something by themselves.
+    pub fn filled(&self) -> usize {
+        self.contents().count()
+    }
+
+    /// The conditions, orders and "newest only" of its lists.
+    pub fn choices(&self) -> Vec<Choice<'_>> {
+        let sheets = self.sheets.iter().filter_map(|s| s.list.as_ref()).map(Choice::from);
+        sheets.chain(self.word.iter().map(Choice::from)).collect()
     }
 
     /// Every field the design uses, so what a form no longer has can be pointed out.
@@ -282,20 +398,23 @@ impl Design {
             for p in parts {
                 if let Part::Field { key, format } = p {
                     keys.push(key.as_str());
-                    if let Some(area) = &format.area {
-                        keys.push(&area.unit_key);
-                    }
+                    keys.extend(format.area.iter().map(|a| a.unit_key.as_str()));
+                    keys.extend(format.otherwise.as_deref());
                 }
             }
         }
         of_parts(&self.file_name, &mut keys);
-        for sheet in &self.sheets {
-            sheet.cells.values().for_each(|c| of_parts(&c.parts, &mut keys));
-            if let Some(list) = &sheet.list {
-                keys.extend(list.filters.iter().map(|f| f.key.as_str()));
-                keys.extend(list.sort.iter().map(|s| s.key.as_str()));
-                keys.extend(list.newest_per.as_deref());
-                keys.extend(list.group.iter().map(|g| g.by.as_str()));
+        self.contents().for_each(|c| of_parts(&c.parts, &mut keys));
+        for list in self.choices() {
+            keys.extend(list.filters.iter().map(|f| f.key.as_str()));
+            keys.extend(list.sort.iter().map(|s| s.key.as_str()));
+            keys.extend(list.newest_per);
+        }
+        let lists = self.sheets.iter().filter_map(|s| s.list.as_ref());
+        keys.extend(lists.filter_map(|l| l.group.as_ref()).map(|g| g.by.as_str()));
+        for part in self.word.iter().flat_map(|w| w.parts.values()) {
+            if let Each::Value { key } = &part.each {
+                keys.push(key);
             }
         }
         if let Split::PerValue { key } = &self.split {

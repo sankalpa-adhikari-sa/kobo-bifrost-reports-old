@@ -2,40 +2,35 @@ import { autoScrollForElements } from "@atlaskit/pragmatic-drag-and-drop-auto-sc
 import { dropTargetForElements } from "@atlaskit/pragmatic-drag-and-drop/element/adapter"
 import { combine } from "@atlaskit/pragmatic-drag-and-drop/utils/combine"
 import * as stylex from "@stylexjs/stylex"
-import { useHotkey } from "@tanstack/react-hotkeys"
-import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
-import { Eye, FileSpreadsheet, Redo2, SlidersHorizontal, Undo2, WandSparkles, ZoomIn, ZoomOut } from "lucide-react"
+import { WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 
-import { HeaderTools } from "@/components/app-header"
-import { useRun } from "@/components/run"
 import { type GridHandle, type Place, SheetGrid } from "@/components/sheet-grid"
 import { Button } from "@/components/ui/button"
-import { Segmented } from "@/components/ui/controls"
 import { Notice, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
-import { IconButton } from "@/components/ui/icon-button"
 import { Page } from "@/components/ui/page"
 import { toast } from "@/components/ui/toast"
 import { api, queries } from "@/lib/api"
-import type { Design } from "@/lib/bindings/Design"
+import type { Auto } from "@/lib/bindings/Auto"
 import type { FormDetail } from "@/lib/bindings/FormDetail"
 import type { Part } from "@/lib/bindings/Part"
+import type { Preview } from "@/lib/bindings/Preview"
 import type { Report } from "@/lib/bindings/Report"
-import { changeSheet, drop, landing, moveCell, setCell, setList, sheetIn, zoneOf } from "@/lib/design"
+import { changeSheet, drop, landing, moveCell, setCell, setList, sheetIn, whereUsed, zoneOf } from "@/lib/design"
 import { cellName, parseCell } from "@/lib/format"
-import { catalogOf, groupsOf } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { CellPanel } from "./cell-panel"
 import { CellChips } from "./chips"
-import { type Editor, EditorContext, useEditor } from "./context"
+import { type Editor, EditorContext, SheetContext, type SheetEditor, useEditor, useSheet } from "./context"
 import { isDragged } from "./drag"
 import { FilePanel } from "./file-panel"
-import { useDesignHistory } from "./history"
+import { BottomBar, Frame, Result, Settings, useSetup, useZoom } from "./frame"
 import { ListPanel } from "./list-panel"
 import { QuestionList } from "./question-list"
-import { SidePanel, StripButton } from "./side-panel"
+import { WordDesigner } from "./word-designer"
 
 const route = getRouteApi("/reports/$id/design")
 
@@ -54,12 +49,14 @@ export function Designer() {
   if (!report.data || !form.data) {
     return (
       <Page title="Opening the report">
-        <ProgressBar label="Reading the form and the Excel file…" value={null} />
+        <ProgressBar label="Reading the form and the file…" value={null} />
       </Page>
     )
   }
   // A new file means a new page: what was selected may not exist in it.
-  return <Loaded key={`${id}-${report.data.info.templateName}-${report.data.sheets.length}`} report={report.data} form={form.data} />
+  const { word } = report.data
+  const key = `${id}-${report.data.info.templateName}-${report.data.sheets.length}-${word?.blanks.map((b) => b.id).join()}`
+  return word ? <WordDesigner key={key} report={report.data} form={form.data} view={word} /> : <SheetDesigner key={key} report={report.data} form={form.data} />
 }
 
 type Tab = "cell" | "list" | "file"
@@ -70,36 +67,29 @@ const tabs: { value: Tab; label: string }[] = [
   { value: "file", label: "File" },
 ]
 
-const ZOOMS = [0.5, 0.65, 0.8, 1, 1.25, 1.5]
+const always: Auto[] = ["rowNumber", "count", "today"]
+const inGroups: Auto[] = ["rowNumber", "numberInGroup", "groupNumber", "groupLetter", "count", "today"]
 
-function Loaded({ report, form }: { report: Report; form: FormDetail }) {
+function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   const { id } = report.info
-  const history = useDesignHistory(id, report.design)
+  const setup = useSetup(report, form)
+  const { history, catalog, mode, setMode } = setup
   const { design, change, amend } = history
-  const run = useRun()
   const sheets = report.sheets.filter((s) => !s.hidden)
-  const [mode, setMode] = useState<"setup" | "result">("setup")
   const [tab, setTab] = useState<Tab>("cell")
   const [sheetName, setSheetName] = useState(() => design.sheets.find((s) => sheets.some((v) => v.name === s.name))?.name ?? sheets[0]?.name ?? "")
   const [selected, setSelected] = useState<Place | null>(null)
-  const [zoom, setZoom] = useState(() => Number(localStorage.getItem("zoom")) || 0.8)
-
-  const linked = useQueries({ queries: design.links.map((l) => queries.form(l.formUid)) })
-  const catalog = useMemo(
-    () => catalogOf([...groupsOf(form, design.language), ...design.links.flatMap((l, i) => (linked[i]?.data ? groupsOf(linked[i].data, design.language, l) : []))]),
-    [form, design.language, design.links, linked],
-  )
+  const [zoom, changeZoom] = useZoom("zoom", 0.8)
 
   const view = sheets.find((s) => s.name === sheetName) ?? sheets[0]
   const layout = report.layouts[report.sheets.findIndex((s) => s.name === view?.name)] ?? null
   const sheet = useMemo(() => sheetIn(design, view?.name ?? ""), [design, view?.name])
   const cell = selected ? cellName(selected.row, selected.col) : null
 
-  const changeZoom = (step: number) => {
-    const next = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, ZOOMS.findIndex((z) => z >= zoom) + step))] ?? 1
-    setZoom(next)
-    localStorage.setItem("zoom", String(next))
-  }
+  const used = useMemo(() => {
+    const cells = whereUsed(sheet)
+    return new Map([...cells].map(([key, [first, ...more]]) => [key, more.length > 0 ? `${first} +${more.length}` : (first ?? "")]))
+  }, [sheet])
 
   const select = (place: Place) => {
     setSelected(place)
@@ -155,16 +145,6 @@ function Loaded({ report, form }: { report: Report; form: FormDetail }) {
     if (cell && view && sheet.cells[cell]) change((d) => setCell(d, view.name, cell, null))
   }
 
-  const start = async () => {
-    await history.flush()
-    run({ id, name: report.info.name })
-  }
-
-  useHotkey("Mod+Z", () => history.undo?.(), { ignoreInputs: true })
-  useHotkey("Mod+Shift+Z", () => history.redo?.(), { ignoreInputs: true })
-  useHotkey("Mod+Y", () => history.redo?.(), { ignoreInputs: true })
-  useHotkey("Mod+S", () => void history.flush().then(() => toast.done("Everything is saved")))
-
   if (!view) {
     return (
       <Page title={report.info.name}>
@@ -172,86 +152,52 @@ function Loaded({ report, form }: { report: Report; form: FormDetail }) {
       </Page>
     )
   }
-  const editor: Editor = { report, design, change, catalog, view, layout, sheet, cell, put, languages: form.schema.languages }
-  const cells = design.sheets.reduce((n, s) => n + Object.keys(s.cells).length, 0)
+  const editor: Editor = { report, design, change, catalog, languages: form.schema.languages, used, autos: sheet.list?.group ? inGroups : always, put }
+  const inSheet: SheetEditor = { view, layout, sheet, cell }
+  const names = sheets.map((s) => s.name)
   return (
     <EditorContext value={editor}>
-      <div {...stylex.props(styles.page)}>
-        <HeaderTools>
-          <span aria-live="polite" {...stylex.props(styles.saved)}>
-            {history.saving ? "Saving…" : "Saved"}
-          </span>
-          <IconButton variant="ghost" icon={Undo2} label="Undo" shortcut="Mod+Z" disabled={!history.undo} onClick={() => history.undo?.()} />
-          <IconButton variant="ghost" icon={Redo2} label="Redo" shortcut="Mod+Shift+Z" disabled={!history.redo} onClick={() => history.redo?.()} />
-          <Segmented
-            label="View"
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: "setup", label: "Set up", icon: SlidersHorizontal },
-              { value: "result", label: "See the result", icon: Eye },
-            ]}
-          />
-          <Button variant="primary" size="sm" icon={FileSpreadsheet} disabled={cells === 0} onClick={() => void start()}>
-            Create Excel file
-          </Button>
-        </HeaderTools>
-        {mode === "result" ? (
-          <Result design={design} zoom={zoom} sheetName={view.name} onSheet={setSheetName} onZoom={changeZoom} />
-        ) : (
-          <div {...stylex.props(styles.body)}>
-            <QuestionList />
-            <div {...stylex.props(styles.center)}>
-              <SheetNote />
-              <Board zoom={zoom} selected={selected} onSelect={select} onPlace={place} onMove={move} onClear={clear} />
-              <SheetTabs
-                names={sheets.map((s) => s.name)}
-                filled={new Set(design.sheets.filter((s) => Object.keys(s.cells).length > 0).map((s) => s.name))}
-                value={view.name}
-                onChange={(name) => {
-                  setSheetName(name)
-                  setSelected(null)
-                }}
-                onZoom={changeZoom}
-                zoom={zoom}
-              />
-            </div>
-            <SidePanel
-              side="right"
-              label="Settings"
-              shortcut="]"
-              width={312}
-              strip={tabs.map((t) => (
-                <StripButton key={t.value} side="right" onClick={() => setTab(t.value)}>
-                  {t.label}
-                </StripButton>
-              ))}
-            >
-              <div {...stylex.props(styles.tabs)}>
-                <Segmented
-                  full
-                  label="Settings of"
-                  value={tab}
-                  onChange={setTab}
-                  options={tabs}
+      <SheetContext value={inSheet}>
+        <Frame setup={setup} ready={design.sheets.some((s) => Object.keys(s.cells).length > 0)}>
+          {mode === "result" ? (
+            <Result report={report} design={design}>
+              {(preview) => <ResultSheets preview={preview} zoom={zoom} sheetName={view.name} onSheet={setSheetName} onZoom={changeZoom} />}
+            </Result>
+          ) : (
+            <div {...stylex.props(styles.body)}>
+              <QuestionList />
+              <div {...stylex.props(styles.center)}>
+                <SheetNote />
+                <Board zoom={zoom} selected={selected} onSelect={select} onPlace={place} onMove={move} onClear={clear} />
+                <SheetTabs
+                  names={names}
+                  filled={new Set(design.sheets.filter((s) => Object.keys(s.cells).length > 0).map((s) => s.name))}
+                  value={view.name}
+                  onChange={(name) => {
+                    setSheetName(name)
+                    setSelected(null)
+                  }}
+                  onZoom={changeZoom}
+                  zoom={zoom}
                 />
               </div>
-              <div {...stylex.props(styles.panelBody)}>
+              <Settings tabs={tabs} tab={tab} onTab={setTab}>
                 {tab === "cell" && <CellPanel />}
                 {tab === "list" && <ListPanel key={view.name} />}
                 {tab === "file" && <FilePanel />}
-              </div>
-            </SidePanel>
-          </div>
-        )}
-      </div>
+              </Settings>
+            </div>
+          )}
+        </Frame>
+      </SheetContext>
     </EditorContext>
   )
 }
 
 /** One line above the sheet: what happens with it. */
 function SheetNote() {
-  const { sheet, view, report, change, catalog } = useEditor()
+  const { report, change, catalog } = useEditor()
+  const { sheet, view } = useSheet()
   const [asking, setAsking] = useState(false)
   if (sheet.list || Object.keys(sheet.cells).length > 0) {
     if (!sheet.list) return null
@@ -302,7 +248,8 @@ function Board({
   onMove: (from: string, at: Place) => void
   onClear: () => void
 }) {
-  const { view, sheet, layout, catalog } = useEditor()
+  const { catalog } = useEditor()
+  const { view, sheet, layout } = useSheet()
   const grid = useRef<GridHandle>(null)
   const [target, setTarget] = useState<Place | null>(null)
 
@@ -374,7 +321,7 @@ function Board({
 
 function SheetTabs({ names, filled, value, onChange, zoom, onZoom }: { names: string[]; filled?: ReadonlySet<string>; value: string; onChange: (name: string) => void; zoom: number; onZoom: (step: number) => void }) {
   return (
-    <div {...stylex.props(styles.sheets)}>
+    <BottomBar zoom={zoom} onZoom={onZoom}>
       <div role="tablist" aria-label="Sheets" {...stylex.props(styles.sheetList)}>
         {names.map((name) => (
           <button key={name} type="button" role="tab" aria-selected={name === value} onClick={() => onChange(name)} {...stylex.props(styles.sheet, name === value && styles.sheetOn)}>
@@ -383,82 +330,32 @@ function SheetTabs({ names, filled, value, onChange, zoom, onZoom }: { names: st
           </button>
         ))}
       </div>
-      <IconButton variant="ghost" icon={ZoomOut} label="Smaller" side="top" onClick={() => onZoom(-1)} />
-      <span {...stylex.props(styles.zoom)}>{Math.round(zoom * 100)}%</span>
-      <IconButton variant="ghost" icon={ZoomIn} label="Larger" side="top" onClick={() => onZoom(1)} />
-    </div>
+    </BottomBar>
   )
 }
 
-/** The first file as it would be made now, from the answers downloaded last. */
-function Result({ design, sheetName, onSheet, zoom, onZoom }: { design: Design; sheetName: string; onSheet: (name: string) => void; zoom: number; onZoom: (step: number) => void }) {
-  const { report } = useEditor()
-  const preview = useQuery({ ...queries.preview(report.info.id, design), placeholderData: keepPreviousData })
-  const { data } = preview
-  const sheets = data?.sheets.filter((s) => !s.hidden) ?? []
+function ResultSheets({ preview, sheetName, onSheet, zoom, onZoom }: { preview: Preview; sheetName: string; onSheet: (name: string) => void; zoom: number; onZoom: (step: number) => void }) {
+  const sheets = preview.sheets.filter((s) => !s.hidden)
   const shown = sheets.find((s) => s.name === sheetName) ?? sheets[0]
   const [selected, setSelected] = useState<Place | null>(null)
+  if (!shown) return null
   return (
-    <div {...stylex.props(styles.center)}>
-      {preview.isPending && (
-        <div {...stylex.props(styles.pad)}>
-          <ProgressBar label="Making the file…" value={null} />
-        </div>
-      )}
-      {preview.error && (
-        <div {...stylex.props(styles.pad)}>
-          <ProblemNotice error={preview.error} action={<Button onClick={() => void preview.refetch()}>Try again</Button>} />
-        </div>
-      )}
-      {data && !preview.error && (
-        <>
-          <p {...stylex.props(styles.note)}>
-            {shown ? (
-              <>
-                <b {...stylex.props(styles.fileName)}>{data.fileName}</b>
-                {data.outcome.used} of {data.outcome.total} submissions{data.moreFiles && ", in several files. This is the first one"}. Made from the answers downloaded last time.
-              </>
-            ) : data.outcome.total === 0 ? (
-              "This form has no submissions yet."
-            ) : (
-              "No submission matches the conditions of this report."
-            )}
-          </p>
-          {data.outcome.warnings.length > 0 && (
-            <div {...stylex.props(styles.pad)}>
-              <Notice tone="warn">
-                {data.outcome.warnings.map((w) => (
-                  <p key={w}>{w}</p>
-                ))}
-              </Notice>
-            </div>
-          )}
-          {shown && (
-            <>
-              <div {...stylex.props(styles.board)}>
-                <SheetGrid key={shown.name} sheet={shown} zoom={zoom} selected={selected} onSelect={setSelected} />
-              </div>
-              <SheetTabs names={sheets.map((s) => s.name)} value={shown.name} onChange={onSheet} zoom={zoom} onZoom={onZoom} />
-            </>
-          )}
-        </>
-      )}
-    </div>
+    <>
+      <div {...stylex.props(styles.board)}>
+        <SheetGrid key={shown.name} sheet={shown} zoom={zoom} selected={selected} onSelect={setSelected} />
+      </div>
+      <SheetTabs names={sheets.map((s) => s.name)} value={shown.name} onChange={onSheet} zoom={zoom} onZoom={onZoom} />
+    </>
   )
 }
 
 const styles = stylex.create({
-  page: { display: "flex", flexDirection: "column", height: "100%" },
-  saved: { marginInlineEnd: space[1], fontSize: font.xs, color: colors.mutedForeground },
   body: { display: "flex", flexGrow: 1, minHeight: 0 },
   center: { display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0, minHeight: 0 },
   board: { flexGrow: 1, minHeight: 0 },
   note: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space[2], minHeight: 38, flexShrink: 0, paddingInline: space[3], paddingBlock: space[1], fontSize: font.ui, color: colors.mutedForeground, borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: colors.border },
   noteLine: { display: "block", lineHeight: 1.6, paddingBlock: 8 },
   noteRow: { paddingInline: 7, paddingBlock: 1, borderRadius: radius.full, fontSize: font.xs, fontWeight: 700, color: "white", backgroundColor: "#1f7a45" },
-  fileName: { fontWeight: 600, color: colors.foreground },
-  pad: { padding: space[3] },
-  sheets: { display: "flex", alignItems: "center", gap: space[1], flexShrink: 0, height: 38, paddingInline: space[2], borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border },
   sheetList: { display: "flex", flexGrow: 1, minWidth: 0, gap: 2, overflowX: "auto", scrollbarWidth: "none" },
   sheet: {
     display: "inline-flex",
@@ -477,7 +374,4 @@ const styles = stylex.create({
   },
   sheetOn: { fontWeight: 600, color: colors.foreground, backgroundColor: colors.muted },
   dot: { width: 7, height: 7, borderRadius: radius.full, backgroundColor: colors.primary },
-  zoom: { width: 40, textAlign: "center", fontSize: font.xs, color: colors.mutedForeground, fontVariantNumeric: "tabular-nums" },
-  tabs: { paddingTop: 8, paddingInlineStart: 38, paddingInlineEnd: space[3] },
-  panelBody: { flexGrow: 1, minHeight: 0, overflowY: "auto", padding: space[3], paddingTop: space[4] },
 })

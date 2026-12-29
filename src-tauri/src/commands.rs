@@ -12,7 +12,6 @@ use crate::core::*;
 use crate::error::{Error, Result};
 use crate::report::model::{Design, Format, SheetDesign};
 use crate::schedule::Schedule;
-use crate::xlsx::view::SheetView;
 
 type App<'a> = State<'a, Arc<Core>>;
 
@@ -77,7 +76,7 @@ pub fn get_answers(core: App, uid: String, language: usize) -> Result<Answers> {
 }
 
 #[tauri::command(async)]
-pub fn inspect_template(core: App, source: TemplateSource) -> Result<Vec<SheetView>> {
+pub fn inspect_template(core: App, source: TemplateSource) -> Result<()> {
     core.inspect(&source)
 }
 
@@ -185,6 +184,22 @@ pub async fn run_report(
     progress: Channel<Progress>,
 ) -> Result<RunResult> {
     core.run(id, if saved { Run::Saved { checked } } else { Run::Download }, report_to(progress)).await
+}
+
+#[tauri::command]
+pub async fn get_asks(
+    core: App<'_>,
+    id: i64,
+    design: Design,
+    refresh: bool,
+    progress: Channel<Progress>,
+) -> Result<Asked> {
+    core.asks(id, design, refresh, report_to(progress)).await
+}
+
+#[tauri::command]
+pub async fn get_photo(core: App<'_>, id: i64, photo: String) -> Result<Option<String>> {
+    core.photo(id, &photo).await
 }
 
 #[tauri::command]

@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+mod docx;
+
 const TOKEN: &str = "secret123";
 
 #[derive(Default)]
@@ -432,4 +434,67 @@ async fn a_backup_brings_everything_back() {
     assert_eq!(after.restore_backup(&file).unwrap().reports, ["नमुना (backup)"]);
     assert_eq!(after.submission("aForm1", 2, 0).unwrap().who, "नयाँ", "what is here wins");
     assert!(after.restore_backup(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office.xlsx").as_ref()).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_report_asks_first() {
+    let (server, address) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    app.connect(&address, TOKEN).await.unwrap();
+    server.rows.lock().unwrap()[0] = with_photo(row(1), &address, "a.jpg");
+
+    let head = docx::row(&["क्र.सं.", "आवेदकको नाम", "ठेगाना"]);
+    let rows = docx::row(&["१", "[नाम]", "[ठेगाना]"]) + &docx::row(&["२", "[नाम]", "[ठेगाना]"]);
+    let body =
+        docx::p("[पत्र संख्या]") + &docx::table(&(head + &rows)) + &docx::picture() + &docx::p("तस्बिर: [तस्बिरको विवरण]");
+    let body = body + &docx::picture() + &docx::p("तस्बिर: [तस्बिरको विवरण]");
+    let word = |body: &str| {
+        let path = dir.path().join("letter.dotx");
+        std::fs::write(&path, docx::docx(body)).unwrap();
+        TemplateSource::Path { path: path.to_string_lossy().into() }
+    };
+    let empty = app.create_report("x", "aForm1", &word(&docx::p("कुनै खाली ठाउँ छैन")), |_| {}).await.unwrap_err();
+    assert!(empty.to_string().contains("square brackets"), "{empty}");
+    let id = app.create_report("पत्र", "aForm1", &word(&body), |_| {}).await.unwrap();
+
+    let report = app.report(id).unwrap();
+    assert!(report.info.word && report.info.ready && report.sheets.is_empty());
+    let view = report.word.unwrap();
+    assert_eq!((view.parts.len(), view.blanks.len()), (2, 5));
+    let asked = app.asks(id, report.design.clone(), true, |_| {}).await.unwrap();
+    assert_eq!((asked.used, asked.total, asked.offline), (3, 3, false));
+    let photo = &asked.asks.iter().find(|a| !a.photos.is_empty()).unwrap().photos[0].photo;
+    for _ in 0..2 {
+        assert!(app.photo(id, photo).await.unwrap().unwrap().starts_with("data:image/jpeg;base64,"));
+    }
+    assert_eq!(server.photos.load(Ordering::SeqCst), 1, "looked at twice, downloaded once");
+    assert!(app.photo(id, "other").await.unwrap().is_none());
+
+    let mut design = report.design;
+    let number = asked.asks.iter().find(|a| a.name == "पत्र संख्या").unwrap();
+    design.word.as_mut().unwrap().written.insert(number.path.clone(), "४५".into());
+    app.save_design(id, &design).unwrap();
+    let preview = app.preview(id, design.clone(), |_| {}).await.unwrap();
+    assert!(preview.sheets.is_empty() && preview.word.unwrap().body.len() == 4);
+    let made = app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap();
+    assert!(made.files[0].name.ends_with(".docx"));
+    let text = docx::text_of(&std::fs::read(app.file_path(made.files[0].id).unwrap()).unwrap());
+    assert!(
+        text.starts_with("४५\n") && text.contains("३|व्यक्ति ३|बाँके\n") && text.matches("तस्बिर:").count() == 1,
+        "{text}"
+    );
+
+    // What was written stays with its writer.
+    let path = dir.path().join("a.koboreport");
+    app.share_report(id, &path).unwrap();
+    assert!(app.open_shared(&path).await.unwrap().word);
+    let forms = HashMap::from([("aForm1".to_string(), "aForm1".to_string())]);
+    let copy = app.add_shared(&path, "copy", &forms, |_| {}).await.unwrap();
+    let copied = app.report(copy).unwrap().design.word.unwrap();
+    assert!(copied.written.is_empty() && copied.blanks.len() == design.word.unwrap().blanks.len());
+
+    assert!(app.replace_template(id, &template()).unwrap_err().to_string().contains("fills a Word file"));
+    server.down.store(true, Ordering::SeqCst);
+    assert!(app.asks(id, app.report(id).unwrap().design, true, |_| {}).await.unwrap().offline);
 }

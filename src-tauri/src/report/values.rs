@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Map, Value};
 
+use super::amounts::{in_words, money};
 use super::model::{AreaUnit, DateStyle, Digits, Format, WriteAs};
 use crate::bs_date::{BsDate, to_ascii_digits, to_nepali_digits};
 use crate::kobo::form::{Field, FieldKind, FormSchema, text_of};
@@ -143,19 +144,40 @@ impl Written {
         match self {
             Written::Nothing => String::new(),
             Written::Text(t) => t,
-            Written::Number(n) => with_digits(trim_number(n), digits),
-            Written::Date(d, true) => with_digits(d.format("%Y-%m-%d %H:%M").to_string(), digits),
-            Written::Date(d, false) => with_digits(d.format("%Y-%m-%d").to_string(), digits),
+            Written::Number(n) => digits.write(trim_number(n)),
+            Written::Date(d, true) => digits.write(d.format("%Y-%m-%d %H:%M").to_string()),
+            Written::Date(d, false) => digits.write(d.format("%Y-%m-%d").to_string()),
             Written::Photos(p) => p.into_iter().map(|p| p.name).collect::<Vec<_>>().join(", "),
         }
     }
 }
 
-fn with_digits(text: String, digits: Digits) -> String {
-    match digits {
-        Digits::AsIs => text,
-        Digits::Latin => to_ascii_digits(&text),
-        Digits::Nepali => to_nepali_digits(&text),
+impl Digits {
+    pub fn write(self, text: String) -> String {
+        match self {
+            Digits::AsIs => text,
+            Digits::Latin => to_ascii_digits(&text),
+            Digits::Nepali => to_nepali_digits(&text),
+        }
+    }
+}
+
+/// Several answers in one text.
+pub fn together(mut texts: Vec<String>, format: &Format) -> String {
+    let between = format.separator.as_deref().unwrap_or(", ");
+    let last = texts.pop().unwrap_or_default();
+    if texts.is_empty() {
+        return last;
+    }
+    format!("{}{}{last}", texts.join(between), format.last_separator.as_deref().unwrap_or(between))
+}
+
+/// Amounts of money are written out only once everything is added up.
+pub fn as_amount(written: Written, format: &Format) -> Written {
+    match (format.write_as, written) {
+        (WriteAs::Money, Written::Number(n)) => Written::Text(format.digits.write(money(n))),
+        (WriteAs::Words, Written::Number(n)) => Written::Text(in_words(n)),
+        (_, written) => written,
     }
 }
 
@@ -213,19 +235,18 @@ pub fn write_answer(record: &Record, key: &str, field: Option<&Field>, format: &
                 let text = format.replace.get(code).cloned().unwrap_or_else(|| tick.to_owned());
                 return if text.is_empty() { Written::Nothing } else { Written::Text(text) };
             }
-            let separator = format.separator.as_deref().unwrap_or(", ");
             let texts: Vec<String> = codes.into_iter().map(label).filter(|t| !t.is_empty()).collect();
-            Written::Text(with_digits(texts.join(separator), format.digits))
+            Written::Text(format.digits.write(together(texts, format)))
         }
         FieldKind::Date | FieldKind::DateTime => match parse_date(&raw) {
             Some((date, with_time)) => write_date(date, with_time && kind == FieldKind::DateTime, format),
             None => Written::Text(raw),
         },
-        FieldKind::Time => Written::Text(with_digits(raw.chars().take(5).collect(), format.digits)),
+        FieldKind::Time => Written::Text(format.digits.write(raw.chars().take(5).collect())),
         FieldKind::Location => {
             // "28.05 81.61 150 5" -> "28.05, 81.61"
             let point: Vec<&str> = raw.split_whitespace().take(2).collect();
-            Written::Text(if raw.contains(';') { raw.clone() } else { with_digits(point.join(", "), format.digits) })
+            Written::Text(if raw.contains(';') { raw.clone() } else { format.digits.write(point.join(", ")) })
         }
         FieldKind::Photo | FieldKind::Media => match attachment(record, key, &raw).filter(|_| format.photo) {
             Some(photo) => Written::Photos(vec![photo]),
@@ -271,6 +292,10 @@ pub fn attachment(record: &Record, key: &str, name: &str) -> Option<Photo> {
     };
     // A question may have been moved to another group since.
     let file = files().find(asked).or_else(|| files().next())?;
+    photo_of(file, name)
+}
+
+fn photo_of(file: &Value, name: &str) -> Option<Photo> {
     let url = file["download_url"].as_str()?.to_owned();
     let id = file["uid"].as_str().map(str::to_owned).or_else(|| file["id"].as_i64().map(|i| i.to_string()));
     Some(Photo {
@@ -279,6 +304,12 @@ pub fn attachment(record: &Record, key: &str, name: &str) -> Option<Photo> {
         url,
         smaller: file["download_large_url"].as_str().map(str::to_owned),
     })
+}
+
+/// A photo that came with a submission, by its id.
+pub fn find_photo(submission: &Value, id: &str) -> Option<Photo> {
+    let files = submission["_attachments"].as_array()?;
+    files.iter().filter_map(|f| photo_of(f, "")).find(|p| p.id == id)
 }
 
 /// Puts corrected answers in the place of the ones Kobo has: (submission, question, answer), an
@@ -310,9 +341,8 @@ pub fn correct(schema: &FormSchema, submissions: &mut [Value], corrections: &[(i
 }
 
 pub fn write_date(date: NaiveDateTime, with_time: bool, format: &Format) -> Written {
-    let bs = |long: bool| match BsDate::from_ad(date.date()) {
-        Some(d) if long => format!("{} {} {}", d.day, d.month_name(), d.year),
-        Some(d) => format!("{}/{}/{}", d.year, d.month, d.day),
+    let bs = |write: &dyn Fn(BsDate) -> String| match BsDate::from_ad(date.date()) {
+        Some(d) => write(d),
         None => date.format("%Y-%m-%d").to_string(),
     };
     let text = match format.date {
@@ -320,10 +350,17 @@ pub fn write_date(date: NaiveDateTime, with_time: bool, format: &Format) -> Writ
         DateStyle::Excel => return Written::Date(date, with_time),
         DateStyle::Iso => date.format("%Y-%m-%d").to_string(),
         DateStyle::DayFirst => date.format("%d/%m/%Y").to_string(),
-        DateStyle::Bs => bs(false),
-        DateStyle::BsLong => bs(true),
+        DateStyle::Bs => bs(&|d| format!("{}/{}/{}", d.year, d.month, d.day)),
+        DateStyle::BsFull => bs(&|d| format!("{}/{:02}/{:02}", d.year, d.month, d.day)),
+        DateStyle::BsLong => bs(&|d| format!("{} {} {}", d.day, d.month_name(), d.year)),
+        DateStyle::BsMonth => bs(&|d| format!("{}, {}", d.month_name(), d.year)),
+        // It begins with Saun, the fourth month.
+        DateStyle::BsYear => bs(&|d| {
+            let first = if d.month >= 4 { d.year } else { d.year - 1 };
+            format!("{first}/{:03}", (first + 1) % 1000)
+        }),
     };
-    Written::Text(with_digits(text, format.digits))
+    Written::Text(format.digits.write(text))
 }
 
 /// Kobo sends numbers as text. What is plainly a number is written as one, so Excel can add it
@@ -331,13 +368,16 @@ pub fn write_date(date: NaiveDateTime, with_time: bool, format: &Format) -> Writ
 fn number_or_text(text: String, format: &Format, chosen: bool) -> Written {
     let number = match format.write_as {
         WriteAs::Text => None,
-        WriteAs::Number => to_ascii_digits(&text).replace(',', "").trim().parse::<f64>().ok(),
+        // An amount is a number until it is written, so amounts can be added up.
+        WriteAs::Number | WriteAs::Money | WriteAs::Words => {
+            to_ascii_digits(&text).replace(',', "").trim().parse::<f64>().ok()
+        }
         WriteAs::Auto if chosen => None,
         WriteAs::Auto => plain_number(&text),
     };
     match number.filter(|n| n.is_finite()) {
         Some(n) => Written::Number(format.decimals.map_or(n, |d| rounded(n, d))),
-        None => Written::Text(with_digits(text, format.digits)),
+        None => Written::Text(format.digits.write(text)),
     }
 }
 
@@ -354,7 +394,7 @@ pub fn plain_number(text: &str) -> Option<f64> {
     plain.then(|| text.parse().ok()).flatten()
 }
 
-fn rounded(n: f64, decimals: u8) -> f64 {
+pub fn rounded(n: f64, decimals: u8) -> f64 {
     let p = 10f64.powi(decimals.min(10) as i32);
     (n * p).round() / p
 }

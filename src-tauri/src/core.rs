@@ -13,15 +13,19 @@ use ts_rs::TS;
 
 use crate::backup::{Backup, SavedCorrection, SavedReport};
 use crate::db::{Column, Correction, Db, FileRow, FormRow, LEFT_OUT, ReportRow};
+use crate::docx::Template;
+use crate::docx::view::{WordView, view_file, view_template};
 use crate::error::{Error, Result};
 use crate::kobo::client::{Kobo, server_url};
 use crate::kobo::form::{Field, FieldKind, FormSchema};
-use crate::photo::{Photo, prepare};
+use crate::photo::{Photo, extension, fitted, prepare};
 use crate::report::build::{Built, Outcome, Source, build, photos_in, safe_file_name};
 use crate::report::check::{Finding, FindingKind, Names, check, label, mark};
 use crate::report::model::{Auto, DateStyle, Design, Format, Part, SheetDesign, Split};
 use crate::report::suggest::{Layout, find_layout, format_for, suggest_sheet};
-use crate::report::values::{Record, correct, parse_date, records, write_answer};
+use crate::report::suggest_word::{one_person, suggest_word};
+use crate::report::values::{Record, correct, find_photo, parse_date, records, write_answer};
+use crate::report::word::{Ask, AskFile, asks};
 use crate::schedule::{Every, Schedule};
 use crate::secrets::Secrets;
 use crate::share::Shared;
@@ -37,6 +41,8 @@ pub struct Core {
     working: tokio::sync::Mutex<()>,
     /// Someone asked to stop the run that is going on.
     stopped: Arc<AtomicBool>,
+    /// Photos that are downloaded to be looked at.
+    looking: tokio::sync::Semaphore,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -153,7 +159,9 @@ pub struct BackupInfo {
 pub struct SharedReport {
     pub name: String,
     pub template_name: String,
+    /// Cells or blanks that are filled.
     pub cells: u32,
+    pub word: bool,
     /// The forms it uses, its own first.
     pub forms: Vec<SharedForm>,
 }
@@ -168,7 +176,7 @@ pub struct SharedForm {
     pub here: Option<String>,
 }
 
-/// An Excel file the person chose or dropped on the window.
+/// An Excel or Word file the person chose or dropped on the window.
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 #[ts(export)]
@@ -196,8 +204,12 @@ pub struct ReportInfo {
     pub schedule: Schedule,
     pub created_at: String,
     pub last_file_at: Option<String>,
-    /// Cells that get an answer; a report without any is not ready.
+    /// It makes Word files, not Excel files.
+    pub word: bool,
+    /// Cells or blanks that are filled by themselves.
     pub cells: u32,
+    /// Files can be made. In a Word file people can write everything themselves.
+    pub ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -209,6 +221,23 @@ pub struct Report {
     pub sheets: Vec<SheetView>,
     /// Where the list of each sheet seems to be, in the order of `sheets`.
     pub layouts: Vec<Option<Layout>>,
+    /// The template, when it is a Word file.
+    pub word: Option<WordView>,
+}
+
+/// What only a person can write into a Word report.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Asked {
+    pub asks: Vec<Ask>,
+    /// The files there can be, when it is not one for all.
+    pub files: Vec<AskFile>,
+    /// Submissions the report uses, and all there are.
+    pub used: u32,
+    pub total: u32,
+    /// The answers are the ones downloaded before: there is no connection.
+    pub offline: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -244,6 +273,7 @@ pub struct RunResult {
 #[ts(export)]
 pub struct Preview {
     pub sheets: Vec<SheetView>,
+    pub word: Option<WordView>,
     pub file_name: String,
     /// More files than the one shown would be made.
     pub more_files: bool,
@@ -291,7 +321,9 @@ impl From<&ReportRow> for ReportInfo {
             schedule: serde_json::from_str(&r.schedule).unwrap_or_default(),
             created_at: r.created_at.clone(),
             last_file_at: r.last_file_at.clone(),
-            cells: r.design.sheets.iter().map(|s| s.cells.len() as u32).sum(),
+            word: r.design.word.is_some(),
+            cells: r.design.filled() as u32,
+            ready: r.design.word.is_some() || r.design.filled() > 0,
         }
     }
 }
@@ -336,6 +368,7 @@ impl Core {
             default_folder,
             working: tokio::sync::Mutex::new(()),
             stopped: Arc::default(),
+            looking: tokio::sync::Semaphore::new(4),
         }
     }
 
@@ -692,9 +725,7 @@ impl Core {
     /// Adds what a backup has and this computer does not. Nothing that is here is changed.
     pub fn restore_backup(&self, path: &Path) -> Result<BackupInfo> {
         let backup = Backup::unpack(&read_file(path)?)?;
-        for r in &backup.reports {
-            Package::open(&r.template)?;
-        }
+        backup.reports.iter().try_for_each(|r| fits(&r.template, &r.design))?;
         let db = self.db();
         let mut added = BackupInfo { saved_at: backup.saved_at.clone(), ..Default::default() };
         db.together(|| {
@@ -751,10 +782,8 @@ impl Core {
     }
 
     /// Reads a chosen file and makes sure it can be used, without keeping it.
-    pub fn inspect(&self, source: &TemplateSource) -> Result<Vec<SheetView>> {
-        let (_, bytes) = read_template(source)?;
-        let package = Package::open(&bytes)?;
-        Viewer::new(&package)?.sheets(&package)
+    pub fn inspect(&self, source: &TemplateSource) -> Result<()> {
+        look_at(&read_template(source)?.1).map(|_| ())
     }
 
     pub async fn create_report(
@@ -766,8 +795,7 @@ impl Core {
     ) -> Result<i64> {
         let name = checked_name(name)?;
         let (template_name, bytes) = read_template(source)?;
-        let package = Package::open(&bytes)?;
-        let sheets = Viewer::new(&package)?.sheets(&package)?;
+        let (sheets, word) = look_at(&bytes)?;
         let schema = self.form(form_uid, false, progress).await?.schema;
         let mut design = Design {
             language: default_language(&schema),
@@ -777,6 +805,19 @@ impl Core {
             ],
             ..Default::default()
         };
+        if word.is_some() {
+            let (schema, rows) = load(&self.db(), form_uid)?;
+            let recent = records(&schema, &rows[rows.len().saturating_sub(200)..]);
+            let template = Template::open(&bytes)?;
+            let word = suggest_word(&template, &schema, &recent);
+            // A letter to somebody is made for everybody, with their name on the file.
+            if let Some(person) = one_person(&template, &word) {
+                design.split = Split::PerSubmission;
+                design.file_name.truncate(1);
+                design.file_name.push(person);
+            }
+            design.word = Some(word);
+        }
         // The first sheet with a list; people add the others when they want them filled too.
         design.sheets = sheets
             .iter()
@@ -802,10 +843,9 @@ impl Core {
             let db = self.db();
             (db.report(id)?, db.template(id)?)
         };
-        let package = Package::open(&template)?;
-        let sheets = Viewer::new(&package)?.sheets(&package)?;
+        let (sheets, word) = look_at(&template)?;
         let layouts = sheets.iter().map(find_layout).collect();
-        Ok(Report { info: (&row).into(), design: row.design, sheets, layouts })
+        Ok(Report { info: (&row).into(), design: row.design, sheets, layouts, word })
     }
 
     pub fn save_design(&self, id: i64, design: &Design) -> Result<()> {
@@ -825,8 +865,8 @@ impl Core {
 
     pub fn replace_template(&self, id: i64, source: &TemplateSource) -> Result<()> {
         let (name, bytes) = read_template(source)?;
-        let package = Package::open(&bytes)?;
-        Viewer::new(&package)?.sheets(&package)?;
+        look_at(&bytes)?;
+        fits(&bytes, &self.db().report(id)?.design)?;
         self.db().set_template(id, &name, &bytes)
     }
 
@@ -846,7 +886,7 @@ impl Core {
         )
     }
 
-    /// Writes a report's setup to one file. The Excel template goes along as it is.
+    /// Writes a report's setup to one file. The template goes along as it is.
     pub fn share_report(&self, id: i64, path: &Path) -> Result<()> {
         let bytes = {
             let db = self.db();
@@ -858,7 +898,7 @@ impl Core {
 
     pub async fn open_shared(&self, path: &Path) -> Result<SharedReport> {
         let (shared, template) = Shared::unpack(&read_file(path)?)?;
-        Package::open(&template)?;
+        fits(&template, &shared.design)?;
         let mine = self.refresh_forms().await?;
         let here = |uid: &str, name: &str| {
             let mut same = mine.iter().filter(|f| f.name == name);
@@ -866,7 +906,8 @@ impl Core {
             mine.iter().find(|f| f.uid == uid).or(only).map(|f| f.uid.clone())
         };
         Ok(SharedReport {
-            cells: shared.design.sheets.iter().map(|s| s.cells.len() as u32).sum(),
+            cells: shared.design.filled() as u32,
+            word: shared.design.word.is_some(),
             forms: (shared.forms().into_iter())
                 .map(|(uid, name)| SharedForm { uid: uid.into(), name: name.into(), here: here(uid, name) })
                 .collect(),
@@ -885,7 +926,7 @@ impl Core {
     ) -> Result<i64> {
         let name = checked_name(name)?;
         let (mut shared, template) = Shared::unpack(&read_file(path)?)?;
-        Package::open(&template)?;
+        fits(&template, &shared.design)?;
         let mine = |uid: &str| forms.get(uid).cloned().ok_or_else(|| Error::msg("Choose a form first."));
         shared.form_uid = mine(&shared.form_uid)?;
         self.form(&shared.form_uid, false, &mut progress).await?;
@@ -935,6 +976,60 @@ impl Core {
         let Some(view) = report.sheets.iter().find(|s| s.name == sheet) else { return Ok(Format::default()) };
         let schema = self.db().schema(field.0)?.unwrap_or_default();
         Ok(format_for(schema.field(field.1), view, rows.0, rows.1, col))
+    }
+
+    // ---- what people write themselves ----
+
+    /// What is left to write by hand before the files of a Word report are made. `refresh`: from
+    /// new submissions, if there is a connection.
+    pub async fn asks(
+        &self,
+        id: i64,
+        design: Design,
+        refresh: bool,
+        mut progress: impl FnMut(Progress),
+    ) -> Result<Asked> {
+        let mut row = self.db().report(id)?;
+        row.design = design;
+        let (gathered, offline) = {
+            let _one = self.working.lock().await;
+            match self.gather(&row, refresh, &mut progress).await {
+                Err(Error::Offline(_)) if refresh => (self.gather(&row, false, &mut progress).await?, true),
+                done => (done?, false),
+            }
+        };
+        tokio::task::spawn_blocking(move || {
+            let source = gathered.source(&row, &|_| None);
+            let (asks, files) = row.design.word.as_ref().map_or(Ok(Default::default()), |word| asks(&source, word))?;
+            let used = crate::report::build::used(&source) as u32;
+            Ok(Asked { asks, files, used, total: gathered.main.1.len() as u32, offline })
+        })
+        .await
+        .map_err(Error::other)?
+    }
+
+    /// A small copy of a photo, as an address with the photo in it, to choose it by.
+    pub async fn photo(&self, id: i64, photo: &str) -> Result<Option<String>> {
+        let row = self.db().report(id)?;
+        if !self.db().has_photo(photo)? {
+            let gathered = self.gather(&row, false, |_| {}).await?;
+            let mut rows = std::iter::once(&gathered.main).chain(&gathered.linked).flat_map(|(_, rows)| rows);
+            let Some(found) = rows.find_map(|r| find_photo(r, photo)) else { return Ok(None) };
+            // The page asks for all it shows at once.
+            let _few = self.looking.acquire().await.map_err(Error::other)?;
+            let bytes = self.kobo().await?.photo(&found).await?;
+            let ready = tokio::task::spawn_blocking(move || prepare(&bytes)).await.map_err(Error::other)?;
+            let Some(ready) = ready else { return Ok(None) };
+            let home = gathered.homes_of_photos().remove(photo).unwrap_or(row.form_uid);
+            self.db().save_photo(photo, &home, &ready)?;
+        }
+        let bytes = self.db().photo(photo)?;
+        let small = tokio::task::spawn_blocking(move || fitted(&bytes?, 240)).await.map_err(Error::other)?;
+        Ok(small.map(|(bytes, ..)| {
+            use base64::Engine;
+            let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            format!("data:image/{};base64,{data}", extension(&bytes))
+        }))
     }
 
     // ---- making files ----
@@ -1056,19 +1151,30 @@ impl Core {
             })?;
             let lost = outcome.missing_photos.saturating_sub(later);
             if lost > 0 {
-                outcome.warnings.push(missing_photos(lost));
+                outcome.warnings.push(missing_photos(lost, &row));
             }
             if later > 0 {
                 outcome.warnings.push(format!(
-                    "Only the first {PREVIEW_PHOTOS} photos are shown here. The Excel file gets all of them."
+                    "Only the first {PREVIEW_PHOTOS} photos are shown here. The finished file gets all of them."
                 ));
             }
             let Some(file) = first else {
-                return Ok(Preview { sheets: vec![], file_name: String::new(), more_files: false, outcome });
+                return Ok(Preview {
+                    sheets: vec![],
+                    word: None,
+                    file_name: String::new(),
+                    more_files: false,
+                    outcome,
+                });
             };
             let package = Package::open(&file.bytes)?;
+            let word = package.is_word().then(|| view_file(&package)).transpose()?;
             Ok(Preview {
-                sheets: Viewer::new(&package)?.sheets_with_pictures(&package)?,
+                sheets: match word {
+                    Some(_) => vec![],
+                    None => Viewer::new(&package)?.sheets_with_pictures(&package)?,
+                },
+                word,
                 file_name: format!("{}.{}", file.name, file.extension),
                 more_files: file.submissions < outcome.used,
                 outcome,
@@ -1088,7 +1194,7 @@ impl Core {
         let _one = self.working.lock().await;
         self.stopped.store(false, Ordering::Relaxed);
         let row = Arc::new(self.db().report(id)?);
-        if row.design.sheets.iter().all(|s| s.cells.is_empty()) {
+        if !ReportInfo::from(&*row).ready {
             return Err(Error::msg(
                 "This report is not set up yet. Choose which answers go into the Excel file first.",
             ));
@@ -1139,7 +1245,7 @@ impl Core {
                 Ok(!stopped.load(Ordering::Relaxed))
             })?;
             if outcome.missing_photos > 0 {
-                outcome.warnings.push(missing_photos(outcome.missing_photos));
+                outcome.warnings.push(missing_photos(outcome.missing_photos, &made));
             }
             let whole = paths.len() == wanted;
             if !whole {
@@ -1181,7 +1287,7 @@ impl Core {
             .filter(|r| {
                 let checked = r.checked_at.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok());
                 let info = ReportInfo::from(*r);
-                info.cells > 0 && info.schedule.is_due(checked.map(|t| t.with_timezone(&Local)), now)
+                info.ready && info.schedule.is_due(checked.map(|t| t.with_timezone(&Local)), now)
             })
             .map(ReportInfo::from)
             .collect())
@@ -1286,7 +1392,11 @@ pub enum Run {
 /// A preview does not wait for hundreds of photos.
 const PREVIEW_PHOTOS: usize = 24;
 
-fn missing_photos(n: usize) -> String {
+fn missing_photos(n: usize, row: &ReportRow) -> String {
+    if row.design.word.is_some() {
+        let photos = if n == 1 { "photo is" } else { "photos are" };
+        return format!("{n} {photos} not on this computer, so the picture of your template is still there.");
+    }
     let (photos, names) =
         if n == 1 { ("photo is", "its file name is") } else { ("photos are", "their file names are") };
     format!("{n} {photos} not on this computer, so {names} written instead.")
@@ -1436,9 +1546,11 @@ fn read_template(source: &TemplateSource) -> Result<(String, Vec<u8>)> {
         TemplateSource::Path { path } => {
             let path = Path::new(path);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            // Excel locks a file that is open, on Windows.
+            // Excel and Word lock a file that is open, on Windows.
             let bytes = std::fs::read(path).map_err(|_| {
-                Error::msg(format!("“{name}” could not be opened. If it is open in Excel, close it and try again."))
+                Error::msg(format!(
+                    "“{name}” could not be opened. If it is open in Excel or Word, close it and try again."
+                ))
             })?;
             Ok((name, bytes))
         }
@@ -1449,6 +1561,34 @@ fn read_template(source: &TemplateSource) -> Result<(String, Vec<u8>)> {
                 .map_err(|_| Error::bad_template("it did not arrive whole"))?;
             Ok((name.clone(), bytes))
         }
+    }
+}
+
+/// What the page draws of a template: the sheets of an Excel file, or a Word file.
+fn look_at(template: &[u8]) -> Result<(Vec<SheetView>, Option<WordView>)> {
+    let package = Package::open(template)?;
+    if !package.is_word() {
+        return Ok((Viewer::new(&package)?.sheets(&package)?, None));
+    }
+    let template = Template::open(template)?;
+    if template.blanks.iter().all(|b| b.picture) {
+        return Err(Error::bad_template(
+            "it has no blanks. In Word, write what changes in square brackets, such as [Name] or [Date], and try again",
+        ));
+    }
+    Ok((vec![], Some(view_template(&template)?)))
+}
+
+/// A design for the blanks of a Word file cannot fill an Excel file, nor the other way round.
+fn fits(template: &[u8], design: &Design) -> Result<()> {
+    match (Package::open(template)?.is_word(), design.word.is_some()) {
+        (true, false) => Err(Error::msg(
+            "This report fills an Excel file. Choose an Excel file, or make a new report for the Word file.",
+        )),
+        (false, true) => Err(Error::msg(
+            "This report fills a Word file. Choose a Word file, or make a new report for the Excel file.",
+        )),
+        _ => Ok(()),
     }
 }
 

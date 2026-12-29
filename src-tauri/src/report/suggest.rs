@@ -192,7 +192,7 @@ pub fn format_for(field: Option<&Field>, sheet: &SheetView, row: u32, last: u32,
     format
 }
 
-fn is_serial(title: &str) -> bool {
+pub fn is_serial(title: &str) -> bool {
     let t: String = title.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '#' || is_sign(*c)).collect();
     [
         "क्रसं",
@@ -220,7 +220,7 @@ fn is_sign(c: char) -> bool {
 
 /// Letters only, without the spelling differences people write Nepali with: ब/व, short and long
 /// vowels, the three s-sounds, nasal marks.
-fn simplified(text: &str) -> Vec<char> {
+pub(super) fn simplified(text: &str) -> Vec<char> {
     text.nfc()
         .flat_map(char::to_lowercase)
         .filter(|c| (c.is_alphanumeric() || is_sign(*c)) && !c.is_ascii_digit() && !('०'..='९').contains(c))
@@ -261,7 +261,9 @@ const SAME: &[(&[&str], &[&str])] = &[
     (&["उपयुक्त", "suitable", "suitability"], &["suitability"]),
     (&["क्षेत्रफल", "area"], &["land_area", "area"]),
     (&["मिति", "date"], &["visit_date", "date"]),
-    (&["माग गरेको", "प्रस्ताब गरिएको", "requested"], &["items", "requested"]),
+    (&["माग गरेको", "माग गरिएको", "माग विवरण", "प्रस्ताब गरिएको", "requested"], &["items", "requested"]),
+    (&["कार्यक्रम कोड", "programme code", "program code"], &["program_code", "programme_code", "kra_sa"]),
+    (&["आर्थिक वर्ष", "fiscal year"], &["fiscal_year", "fy"]),
 ];
 
 /// A heading that is only "Name" means the person the form is about.
@@ -285,11 +287,31 @@ pub fn similarity(title: &str, field: &Field) -> f64 {
     for (words, names) in SAME {
         // The first of the usual names is the likeliest.
         let Some(place) = names.iter().position(|n| *n == name) else { continue };
-        if words.iter().any(|w| contains(&title_letters, &simplified(w))) {
+        let said = |w: &str| {
+            let word = simplified(w);
+            // Two letters, as in "द.नं.", are inside many other words.
+            if word.len() < 3 { word == title_letters } else { contains(&title_letters, &word) }
+        };
+        if words.iter().any(|w| said(w)) {
             best = best.max(0.72 - place as f64 * 0.03);
         }
     }
     best
+}
+
+/// Whether a text has a word in it, however it is spelled.
+pub fn has_word(text: &str, word: &str) -> bool {
+    if word.is_ascii() {
+        // "date" is not in "candidate", but "applicant" is in "applicants".
+        let words: String = text.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+        return format!(" {words}").contains(&format!(" {word}"));
+    }
+    let word = simplified(word);
+    if word.len() < 3 {
+        // "आ.व." is not in "आवेदक".
+        return text.split_whitespace().any(|t| simplified(t) == word);
+    }
+    contains(&simplified(text), &word)
 }
 
 fn contains(long: &[char], short: &[char]) -> bool {
@@ -297,7 +319,7 @@ fn contains(long: &[char], short: &[char]) -> bool {
 }
 
 /// 0 to 1: how many pairs of neighbouring letters two texts share.
-fn alike(a: &[char], b: &[char]) -> f64 {
+pub(super) fn alike(a: &[char], b: &[char]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }

@@ -4,7 +4,11 @@ import type { SharedForm } from "./SharedForm";
 /**
  * A report someone shared, before it is added.
  */
-export type SharedReport = { name: string, templateName: string, cells: number, 
+export type SharedReport = { name: string, templateName: string, 
+/**
+ * Cells or blanks that are filled.
+ */
+cells: number, word: boolean, 
 /**
  * The forms it uses, its own first.
  */

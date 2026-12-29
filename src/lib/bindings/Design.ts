@@ -3,6 +3,7 @@ import type { Link } from "./Link";
 import type { Part } from "./Part";
 import type { SheetDesign } from "./SheetDesign";
 import type { Split } from "./Split";
+import type { WordDesign } from "./WordDesign";
 
 export type Design = { sheets: Array<SheetDesign>, 
 /**
@@ -16,4 +17,8 @@ fileName: Array<Part>,
 /**
  * Other forms whose answers are added to each submission.
  */
-links: Array<Link>, };
+links: Array<Link>, 
+/**
+ * For a Word file, which has no sheets.
+ */
+word: WordDesign | null, };

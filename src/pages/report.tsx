@@ -1,9 +1,10 @@
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router"
-import { CalendarClock, ClipboardList, Clock, Ellipsis, FileSpreadsheet, GitCompare, Grid2x2Check, ListChecks, SlidersHorizontal } from "lucide-react"
+import { CalendarClock, ClipboardList, Clock, Ellipsis, GitCompare, Grid2x2Check, ListChecks, SlidersHorizontal } from "lucide-react"
 
 import { BackgroundSwitch } from "@/components/background-switch"
+import { fileKind } from "@/components/file-kind"
 import { FilesTable } from "@/components/files-table"
 import { LinkButton } from "@/components/link-button"
 import { scheduleText, useReportActions, weekdays } from "@/components/report-parts"
@@ -39,25 +40,26 @@ export function ReportPage() {
       </Page>
     )
   }
-  const ready = report.cells > 0
+  const { ready } = report
+  const { name: kind, icon: KindIcon } = fileKind(report.word)
   return (
     <Page
       title={report.name}
       state={ready ? <Pill tone="good">Ready</Pill> : <Pill tone="warn">Not set up yet</Pill>}
-      description="Fills your Excel file with the answers of a form."
+      description={`Fills your ${kind} file with the answers of a form.`}
       actions={
         <>
           <LinkButton to="/reports/$id/design" params={{ id }} variant={ready ? "outline" : "primary"} icon={SlidersHorizontal}>
             Set up
           </LinkButton>
-          <Button variant={ready ? "primary" : "outline"} icon={FileSpreadsheet} disabled={!ready} onClick={() => run(report)}>
-            Create Excel file
+          <Button variant={ready ? "primary" : "outline"} icon={KindIcon} disabled={!ready} onClick={() => run(report)}>
+            Create {kind} file
           </Button>
           <Menu trigger={<IconButton size="icon" icon={Ellipsis} label={`More for ${report.name}`} />} items={menuOf(report).slice(1)} />
         </>
       }
     >
-      {!ready && <Notice tone="warn">This report is not ready yet. Open “Set up” and choose which answers go into the Excel file.</Notice>}
+      {!ready && <Notice tone="warn">This report is not ready yet. Open “Set up” and choose which answers go into the {kind} file.</Notice>}
       <Summary
         items={[
           {
@@ -69,8 +71,8 @@ export function ReportPage() {
               </Link>
             ),
           },
-          { icon: FileSpreadsheet, label: "Excel file", value: <span title={report.templateName}>{report.templateName}</span> },
-          { icon: Grid2x2Check, label: "Cells filled in", value: report.cells.toLocaleString("en") },
+          { icon: KindIcon, label: `${kind} file`, value: <span title={report.templateName}>{report.templateName}</span> },
+          { icon: Grid2x2Check, label: report.word ? "Blanks filled by the app" : "Cells filled in", value: report.cells.toLocaleString("en") },
           { icon: Clock, label: "Last file", value: report.lastFileAt ? capital(moment(report.lastFileAt)) : "None yet" },
         ]}
       />
@@ -92,7 +94,7 @@ export function ReportPage() {
           title="Files made from this report"
           files={files.data}
           empty={
-            <Empty small icon={FileSpreadsheet} title="No files yet">
+            <Empty small icon={KindIcon} title="No files yet">
               The files you create from this report show up here.
             </Empty>
           }
@@ -122,7 +124,11 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
         icon={CalendarClock}
         tone={on ? "good" : "idle"}
         title="Create it automatically"
-        text={on ? `${scheduleText(schedule)}. If the app was not running at that time, the file is made when it starts.` : "A new file every hour, day or week."}
+        text={
+          on
+            ? `${scheduleText(schedule)}. If the app was not running at that time, the file is made when it starts.${report.word ? " What you wrote last time goes into it again." : ""}`
+            : "A new file every hour, day or week."
+        }
       >
         <Select
           aria-label="How often"

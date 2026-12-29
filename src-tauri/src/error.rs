@@ -9,7 +9,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     #[error("{0}")]
     Message(String),
-    #[error("This Excel file cannot be used: {0}.")]
+    #[error("This file cannot be used: {0}.")]
     Template(String),
     #[error("Connect to KoboToolbox first.")]
     NotConnected,

@@ -2,4 +2,4 @@
 import type { Auto } from "./Auto";
 import type { Format } from "./Format";
 
-export type Part = { "kind": "text", text: string, } | { "kind": "field", key: string, format: Format, } | { "kind": "auto", what: Auto, format: Format, };
+export type Part = { "kind": "text", text: string, } | { "kind": "field", key: string, format: Format, } | { "kind": "auto", what: Auto, format: Format, } | { "kind": "sum", formula: string, format: Format, };

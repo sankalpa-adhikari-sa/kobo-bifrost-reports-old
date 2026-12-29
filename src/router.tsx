@@ -10,6 +10,7 @@ import { NewReportPage } from "@/pages/new-report"
 import { ReportPage } from "@/pages/report"
 import { ReportsPage } from "@/pages/reports"
 import { SettingsPage } from "@/pages/settings"
+import { WritePage } from "@/pages/write"
 
 const root = createRootRoute({ component: AppShell, errorComponent: RouteProblem })
 const at = <P extends string>(path: P) => ({ getParentRoute: () => root, path })
@@ -20,7 +21,13 @@ const routes = root.addChildren([
   createRoute({ ...at("/new"), component: NewReportPage, validateSearch: (s): { form?: string } => (typeof s.form === "string" ? { form: s.form } : {}) }),
   createRoute({ ...at("/reports/$id"), ...withId, component: ReportPage }),
   createRoute({ ...at("/reports/$id/check"), ...withId, component: CheckPage }),
-  createRoute({ ...at("/reports/$id/design"), ...withId, component: Designer }),
+  createRoute({
+    ...at("/reports/$id/design"),
+    ...withId,
+    component: Designer,
+    validateSearch: (s): { view?: "result"; tab?: "submissions" } => ({ ...(s.view === "result" && { view: "result" }), ...(s.tab === "submissions" && { tab: "submissions" }) }),
+  }),
+  createRoute({ ...at("/reports/$id/write"), ...withId, component: WritePage }),
   createRoute({ ...at("/forms"), component: FormsPage }),
   createRoute({ ...at("/forms/$uid"), component: FormPage }),
   createRoute({ ...at("/files"), component: FilesPage }),

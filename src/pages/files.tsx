@@ -14,7 +14,7 @@ export function FilesPage() {
   return (
     <Page
       title="Created files"
-      description="The Excel files this app made."
+      description="The files this app made."
       actions={
         <Button icon={FolderOpen} onClick={() => api.openOutputFolder().catch(toast.problem)}>
           Open the folder

@@ -3,9 +3,10 @@ import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
 import type { LucideIcon } from "lucide-react"
-import { CalendarX2, Check, CircleDashed, CircleCheckBig, Copy, FileSpreadsheet, GitCompare, Hash, PencilLine, RefreshCw } from "lucide-react"
+import { CalendarX2, Check, CircleDashed, CircleCheckBig, Copy, GitCompare, Hash, PencilLine, RefreshCw } from "lucide-react"
 import { useState } from "react"
 
+import { fileKind } from "@/components/file-kind"
 import { doing, share, useRun } from "@/components/run"
 import { type Shown, SubmissionDialog } from "@/components/submission-dialog"
 import { Button } from "@/components/ui/button"
@@ -79,8 +80,8 @@ export function CheckPage() {
             <Button icon={RefreshCw} pending={refresh.isPending} onClick={() => refresh.mutate()}>
               Get new submissions
             </Button>
-            <Button variant="primary" icon={FileSpreadsheet} disabled={!data} onClick={() => run(report, count > 0 ? "checked" : undefined)}>
-              {count > 0 ? "Create anyway" : "Create Excel file"}
+            <Button variant="primary" icon={fileKind(report.word).icon} disabled={!data} onClick={() => run(report, count > 0 ? "checked" : undefined)}>
+              {count > 0 ? "Create anyway" : `Create ${fileKind(report.word).name} file`}
             </Button>
           </>
         )

@@ -7,9 +7,8 @@ import { KindIcon } from "@/components/kind-icon"
 import { SearchInput } from "@/components/ui/controls"
 import { IconButton } from "@/components/ui/icon-button"
 import { Tooltip } from "@/components/ui/tooltip"
-import type { Auto } from "@/lib/bindings/Auto"
 import type { Part } from "@/lib/bindings/Part"
-import { autoNames, autoPart, fieldPart, whereUsed } from "@/lib/design"
+import { autoNames, autoPart, fieldPart } from "@/lib/design"
 import { kindNames, searchGroups } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -20,16 +19,13 @@ import { SidePanel, StripButton } from "./side-panel"
 // What was folded or opened in each report, for when people come back from the result.
 const remembered = new Map<number, Record<string, boolean>>()
 
-/** Everything that can go into the file: drag it onto a cell, or click it for the selected cell. */
+/** Everything that can go into the file: drag it onto a cell or blank, or click it for the selected one. */
 export function QuestionList() {
-  const { catalog, sheet, report } = useEditor()
+  const { catalog, used, autos: possible, report } = useEditor()
   const [typed, setTyped] = useState("")
   const [chosen, setChosen] = useState(() => remembered.get(report.info.id) ?? {})
   const groups = useMemo(() => searchGroups(catalog.groups, typed), [catalog, typed])
-  const used = useMemo(() => whereUsed(sheet), [sheet])
-  const autos = (Object.keys(autoNames) as Auto[]).filter(
-    (a) => (sheet.list?.group || !(a === "groupLetter" || a === "groupNumber" || a === "numberInGroup")) && autoNames[a].label.toLowerCase().includes(typed.trim().toLowerCase()),
-  )
+  const autos = possible.filter((a) => autoNames[a].label.toLowerCase().includes(typed.trim().toLowerCase()))
   const searching = typed.trim() !== ""
   // Numbers and dates that KoboToolbox adds by itself are seldom needed.
   const open = (id: string) => chosen[id] ?? !id.endsWith("about")
@@ -44,7 +40,7 @@ export function QuestionList() {
     <SidePanel side="left" label="Questions" shortcut="Q" width={272} strip={<StripButton side="left">Questions of the form</StripButton>}>
       <div {...stylex.props(styles.top)}>
         <h2 {...stylex.props(styles.title)}>Questions of the form</h2>
-        <p {...stylex.props(styles.hint)}>Drag a question onto a cell.</p>
+        <p {...stylex.props(styles.hint)}>{report.info.word ? "Drag a question onto a blank." : "Drag a question onto a cell."}</p>
         <div {...stylex.props(styles.tools)}>
           <SearchInput fill label="Search questions" value={typed} onChange={setTyped} style={styles.search} />
           <IconButton
@@ -66,7 +62,7 @@ export function QuestionList() {
                 about={q.sample ? `For example ${q.sample}` : kindNames[q.field.kind]}
                 icon={<KindIcon kind={q.field.kind} />}
                 part={fieldPart(q.key)}
-                cells={used.get(q.key)}
+                used={used.get(q.key)}
                 // It may be the example that was found.
                 found={searching ? q.sample : undefined}
               />
@@ -105,7 +101,7 @@ function Section({ title, count, repeats, open, onOpen, children }: { title: str
   )
 }
 
-function Item({ label, about, icon, part, cells, found }: { label: string; about: string; icon: ReactNode; part: Part; cells?: string[]; found?: string }) {
+function Item({ label, about, icon, part, used, found }: { label: string; about: string; icon: ReactNode; part: Part; used?: string; found?: string }) {
   const { put } = useEditor()
   const { ref, dragging } = useDrag<HTMLButtonElement>(label, { type: "part", part })
   return (
@@ -124,7 +120,7 @@ function Item({ label, about, icon, part, cells, found }: { label: string; about
           <span {...stylex.props(styles.label)}>{label}</span>
           {found && <span {...stylex.props(styles.found)}>{found}</span>}
         </span>
-        {cells && <span {...stylex.props(styles.used)}>{cells.length > 1 ? `${cells[0]} +${cells.length - 1}` : cells[0]}</span>}
+        {used && <span {...stylex.props(styles.used)}>{used}</span>}
       </button>
     </Tooltip>
   )

@@ -3,6 +3,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import { QueryClient, queryOptions } from "@tanstack/react-query"
 
 import type { Answers } from "./bindings/Answers"
+import type { Asked } from "./bindings/Asked"
 import type { BackupInfo } from "./bindings/BackupInfo"
 import type { Checked } from "./bindings/Checked"
 import type { Connection } from "./bindings/Connection"
@@ -19,7 +20,6 @@ import type { RunResult } from "./bindings/RunResult"
 import type { Schedule } from "./bindings/Schedule"
 import type { SharedReport } from "./bindings/SharedReport"
 import type { SheetDesign } from "./bindings/SheetDesign"
-import type { SheetView } from "./bindings/SheetView"
 import type { Status } from "./bindings/Status"
 import type { Submission } from "./bindings/Submission"
 import type { TemplateSource } from "./bindings/TemplateSource"
@@ -54,7 +54,8 @@ export const api = {
   refreshForms: () => invoke<FormInfo[]>("list_forms", { refresh: true }),
   refreshForm: (uid: string, onProgress?: OnProgress) =>
     invoke<FormDetail>("get_form", { uid, refresh: true, progress: channel(onProgress) }),
-  inspectTemplate: (source: TemplateSource) => invoke<SheetView[]>("inspect_template", { source }),
+  /** Fails, with the reason, for a file that cannot be used. */
+  inspectTemplate: (source: TemplateSource) => invoke<void>("inspect_template", { source }),
   createReport: (name: string, formUid: string, source: TemplateSource, onProgress?: OnProgress) =>
     invoke<number>("create_report", { name, formUid, source, progress: channel(onProgress) }),
   saveDesign: (id: number, design: Design) => invoke<void>("save_design", { id, design }),
@@ -114,6 +115,15 @@ export const queries = {
       queryFn: () => invoke<Preview>("preview_report", { id, design, progress: channel() }),
       gcTime: 60_000,
     }),
+  /** What only a person can write into a Word file. `refresh`: get new submissions first. */
+  asks: (id: number, design: Design, visit: number, refresh: () => boolean, onProgress: OnProgress) =>
+    queryOptions({
+      queryKey: ["asks", id, visit, design],
+      queryFn: () => invoke<Asked>("get_asks", { id, design, refresh: refresh(), progress: channel(onProgress) }),
+      gcTime: 60_000,
+    }),
+  /** A small copy of a photo, as an address; null when it is no longer there. */
+  photo: (id: number, photo: string) => queryOptions({ queryKey: ["photo", photo], queryFn: () => invoke<string | null>("get_photo", { id, photo }), gcTime: 300_000 }),
   files: (report: number | null) =>
     queryOptions({ queryKey: ["files", report], queryFn: () => invoke<FileInfo[]>("list_files", { report }) }),
 }
@@ -128,13 +138,13 @@ export const queryClient = new QueryClient({
 
 /** After answers were corrected or downloaded: everything that shows them. */
 export async function answersChanged(uid: string) {
-  const all = [["form", uid], ["forms"], ["check"], ["preview"]].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+  const all = [["form", uid], ["forms"], ["check"], ["preview"], ["asks"]].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
   await Promise.all(all)
 }
 
 /** After files were made or a form was downloaded. */
 export function refreshAfterRun() {
-  for (const queryKey of [["files"], ["reports"], ["forms"], ["form"], ["report"], ["preview"], ["check"]]) {
+  for (const queryKey of [["files"], ["reports"], ["forms"], ["form"], ["report"], ["preview"], ["check"], ["asks"]]) {
     void queryClient.invalidateQueries({ queryKey })
   }
 }

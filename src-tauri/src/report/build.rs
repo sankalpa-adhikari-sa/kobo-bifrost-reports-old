@@ -9,9 +9,15 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use super::check::written_in;
-use super::model::{Auto, CellContent, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Split};
-use super::values::{self, Record, Written, compare, plain_number, split_link, write_answer, write_date};
+use super::model::{
+    Auto, CellContent, Choice, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Sort, Split,
+};
+use super::values::{
+    self, Record, Written, as_amount, compare, plain_number, split_link, together, write_answer, write_date,
+};
+use super::word;
 use crate::bs_date::to_ascii_digits;
+use crate::docx::Template;
 use crate::error::{Error, Result};
 use crate::kobo::form::{Field, FieldKind, FormSchema};
 use crate::photo::Photo;
@@ -55,25 +61,25 @@ pub struct Outcome {
 }
 
 /// The letters offices number groups with.
-const LETTERS: [&str; 33] = [
+pub const LETTERS: [&str; 33] = [
     "क", "ख", "ग", "घ", "ङ", "च", "छ", "ज", "झ", "ञ", "ट", "ठ", "ड", "ढ", "ण", "त", "थ", "द", "ध", "न", "प", "फ", "ब",
     "भ", "म", "य", "र", "ल", "व", "श", "ष", "स", "ह",
 ];
 
 pub(super) struct Context<'a> {
-    source: &'a Source<'a>,
-    fields: HashMap<String, &'a Field>,
+    pub(super) source: &'a Source<'a>,
+    pub(super) fields: HashMap<String, &'a Field>,
 }
 
 /// What the pieces of one cell are about.
 #[derive(Clone, Copy)]
-struct Scope<'a> {
+pub(super) struct Scope<'a> {
     /// The entry a list cell belongs to; none for cells about many submissions.
-    one: Option<&'a Record>,
-    many: &'a [&'a Record],
-    row_number: usize,
-    number_in_group: usize,
-    group: usize,
+    pub one: Option<&'a Record>,
+    pub many: &'a [&'a Record],
+    pub row_number: usize,
+    pub number_in_group: usize,
+    pub group: usize,
 }
 
 /// Makes the files one after another. `each` gets every finished file and how many there will be,
@@ -86,23 +92,43 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
     for key in source.design.used_keys() {
         if !ctx.fields.contains_key(key) && !source.schema.repeats.iter().any(|r| r.key == key) {
             let name = split_link(key).1.rsplit('/').next().unwrap_or(key);
-            outcome.warnings.push(format!("The question “{name}” is no longer in the form, so its cells stay empty."));
+            outcome
+                .warnings
+                .push(format!("The question “{name}” is no longer in the form, so nothing is written for it."));
         }
     }
 
     let wanted = ctx.wanted(&records);
-    outcome.used = wanted.len();
     if wanted.is_empty() {
         return Ok(outcome);
     }
-    let parts = ctx.files(wanted);
+    let parts = ctx.made(wanted);
+    outcome.used = parts.iter().map(Vec::len).sum();
 
+    if let Some(word) = &source.design.word {
+        let template = Template::open(source.template)?;
+        let mut open = false;
+        for part in &parts {
+            let word::Made { package, missing, open: left } = word::file(&ctx, &template, word, part)?;
+            outcome.missing_photos += missing;
+            open |= left;
+            let (name, extension) = (ctx.file_name(part), template.extension());
+            if !each(Built { name, extension, bytes: package.save()?, submissions: part.len() }, parts.len())? {
+                break;
+            }
+        }
+        if open {
+            let more = if parts.len() > 1 { "the files" } else { "the file" };
+            outcome.warnings.push(format!("Some blanks are still open in {more}, for you to finish in Word."));
+        }
+        return Ok(outcome);
+    }
     let template = Package::open(source.template)?;
     let extension = if template.has_macros() { "xlsm" } else { "xlsx" };
     let mut calculated = true;
     for part in &parts {
         let mut package = template.clone();
-        package.make_plain_workbook()?;
+        package.make_plain()?;
         for sheet in &source.design.sheets {
             if let Some(mut fill) = ctx.sheet(sheet, part)? {
                 outcome.missing_photos += load_photos(&mut fill, source.photos);
@@ -136,8 +162,14 @@ pub fn photos_in(source: &Source, first_file: bool) -> Result<Vec<Photo>> {
     let ctx = Context::new(source);
     let records = ctx.records();
     let mut seen = HashSet::new();
-    let files = ctx.files(ctx.wanted(&records));
+    let files = ctx.made(ctx.wanted(&records));
+    let word =
+        source.design.word.as_ref().map(|w| Ok::<_, Error>((w, Template::open(source.template)?))).transpose()?;
     for part in files.iter().take(if first_file { 1 } else { usize::MAX }) {
+        if let Some((word, template)) = &word {
+            out.extend(word::photos(&ctx, template, word, part)?.into_iter().filter(|p| seen.insert(p.id.clone())));
+            continue;
+        }
         for sheet in source.design.sheets.iter().filter(|s| s.cells.values().any(CellContent::shows_photo)) {
             let Some(mut fill) = ctx.sheet(sheet, part)? else { continue };
             let mut found: Vec<(u32, Photo)> = Vec::new();
@@ -206,7 +238,11 @@ impl<'a> Context<'a> {
 
     /// The submissions that at least one sheet wants.
     pub(super) fn wanted<'r>(&self, records: &'r [Record]) -> Vec<&'r Record> {
-        let lists: Vec<Option<&ListDesign>> = self.source.design.sheets.iter().map(|s| s.list.as_ref()).collect();
+        let design = self.source.design;
+        if let Some(word) = &design.word {
+            return records.iter().filter(|r| self.passes(r, &word.filters)).collect();
+        }
+        let lists: Vec<Option<&ListDesign>> = design.sheets.iter().map(|s| s.list.as_ref()).collect();
         records
             .iter()
             .filter(|r| lists.is_empty() || lists.iter().any(|l| l.is_none_or(|l| self.passes(r, &l.filters))))
@@ -223,11 +259,32 @@ impl<'a> Context<'a> {
             .filter_map(|(address, content)| Some((CellRef::parse(address)?, content)))
             .collect();
         cells.sort_by_key(|(at, _)| (at.row, at.col));
-        written_in(cells.into_iter().flat_map(|(_, c)| &c.parts).chain(&design.file_name))
+        let blanks = design.word.iter().flat_map(|w| w.blanks.values());
+        written_in(cells.into_iter().map(|(_, c)| c).chain(blanks).flat_map(|c| &c.parts).chain(&design.file_name))
+    }
+
+    /// The files without the ones someone left out.
+    pub(super) fn made<'r>(&self, wanted: Vec<&'r Record>) -> Vec<Vec<&'r Record>> {
+        let mut files = self.files(wanted);
+        if let Some(word) = &self.source.design.word {
+            files.retain(|f| self.file_path(f).is_none_or(|p| !word.without.contains(&p)));
+        }
+        files
+    }
+
+    /// What the names of everything written for one of several files start with: `@12|`.
+    pub(super) fn file_path(&self, records: &[&Record]) -> Option<String> {
+        let first = records.first()?;
+        let id = match &self.source.design.split {
+            Split::OneFile => return None,
+            Split::PerSubmission => word::id_of(first).to_string(),
+            Split::PerValue { key } => first.text(key).unwrap_or_default(),
+        };
+        Some(format!("@{}|", id.replace('|', "/")))
     }
 
     /// Which submissions go into which file.
-    fn files<'r>(&self, wanted: Vec<&'r Record>) -> Vec<Vec<&'r Record>> {
+    pub(super) fn files<'r>(&self, wanted: Vec<&'r Record>) -> Vec<Vec<&'r Record>> {
         match &self.source.design.split {
             Split::OneFile => vec![wanted],
             Split::PerSubmission => wanted.into_iter().map(|r| vec![r]).collect(),
@@ -298,7 +355,7 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn display(&self, record: &Record, key: &str) -> String {
+    pub(super) fn display(&self, record: &Record, key: &str) -> String {
         let field = self.fields.get(key).copied();
         write_answer(record, key, field, &Format::default(), self.source.design.language).into_text(Default::default())
     }
@@ -328,54 +385,17 @@ impl<'a> Context<'a> {
             last: list.last_row.max(list.row),
             foot: group_by.and_then(|g| g.foot_row),
         };
-        let mut kept: Vec<&Record> = records.iter().copied().filter(|r| self.passes(r, &list.filters)).collect();
-        if let Some(key) = list.newest_per.as_deref().filter(|k| !k.is_empty()) {
-            // Records come oldest first, so the last one with an answer is the newest.
-            let newest: HashMap<String, *const Record> =
-                kept.iter().filter_map(|r| Some((r.text(key)?, *r as *const Record))).collect();
-            kept.retain(|r| r.text(key).is_none_or(|v| newest.get(&v) == Some(&(*r as *const Record))));
-        }
+        let kept = self.chosen(records, list.into());
         let entries: Vec<Record> = match list.repeat.as_deref().filter(|r| !r.is_empty()) {
             Some(repeat) => kept.iter().flat_map(|r| entries_of(r, repeat)).collect(),
             None => kept.iter().map(|r| (*r).clone()).collect(),
         };
         let mut rows: Vec<&Record> = entries.iter().collect();
-        rows.sort_by(|a, b| {
-            for s in list.sort.iter().filter(|s| !s.key.is_empty()) {
-                let (x, y) = (self.sort_value(a, &s.key), self.sort_value(b, &s.key));
-                // No answer stays last in both directions.
-                let order = match (s.descending, x.is_some() && y.is_some()) {
-                    (true, true) => compare(y.as_deref(), x.as_deref()),
-                    _ => compare(x.as_deref(), y.as_deref()),
-                };
-                if order != Ordering::Equal {
-                    return order;
-                }
-            }
-            Ordering::Equal
-        });
+        self.sort(&mut rows, &list.sort);
 
         let groups: Vec<Vec<&Record>> = match group_by {
             None => vec![rows],
-            Some(g) => {
-                let mut groups: Vec<(Option<String>, Vec<&Record>)> = Vec::new();
-                for r in rows {
-                    let value = r.text(&g.by);
-                    match groups.iter_mut().find(|(v, _)| *v == value) {
-                        Some((_, list)) => list.push(r),
-                        None => groups.push((value, vec![r])),
-                    }
-                }
-                // In the order the form lists its choices, else by value.
-                let choices = self.fields.get(&g.by).map(|f| f.choices.as_slice()).unwrap_or_default();
-                let place = |v: &Option<String>| {
-                    v.as_ref().and_then(|v| choices.iter().position(|c| c.name == *v)).unwrap_or(usize::MAX)
-                };
-                groups.sort_by(|(a, _), (b, _)| {
-                    place(a).cmp(&place(b)).then_with(|| compare(a.as_deref(), b.as_deref()))
-                });
-                groups.into_iter().map(|(_, list)| list).collect()
-            }
+            Some(g) => self.groups(rows, &g.by).into_iter().map(|(_, list)| list).collect(),
         };
 
         let about = Scope::about(&kept);
@@ -426,6 +446,54 @@ impl<'a> Context<'a> {
         Ok(Some(fill))
     }
 
+    /// The submissions a list writes, without the older ones of each person when it says so.
+    pub(super) fn chosen<'r>(&self, records: &[&'r Record], choice: Choice) -> Vec<&'r Record> {
+        let mut kept: Vec<&Record> = records.iter().copied().filter(|r| self.passes(r, choice.filters)).collect();
+        if let Some(key) = choice.newest_per {
+            // Records come oldest first, so the last one with an answer is the newest.
+            let newest: HashMap<String, *const Record> =
+                kept.iter().filter_map(|r| Some((r.text(key)?, *r as *const Record))).collect();
+            kept.retain(|r| r.text(key).is_none_or(|v| newest.get(&v) == Some(&(*r as *const Record))));
+        }
+        kept
+    }
+
+    pub(super) fn sort(&self, rows: &mut [&Record], sort: &[Sort]) {
+        rows.sort_by(|a, b| {
+            for s in sort.iter().filter(|s| !s.key.is_empty()) {
+                let (x, y) = (self.sort_value(a, &s.key), self.sort_value(b, &s.key));
+                // No answer stays last in both directions.
+                let order = match (s.descending, x.is_some() && y.is_some()) {
+                    (true, true) => compare(y.as_deref(), x.as_deref()),
+                    _ => compare(x.as_deref(), y.as_deref()),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            Ordering::Equal
+        });
+    }
+
+    /// Submissions with the same answer to a question together.
+    pub(super) fn groups<'r>(&self, rows: Vec<&'r Record>, by: &str) -> Vec<(Option<String>, Vec<&'r Record>)> {
+        let mut groups: Vec<(Option<String>, Vec<&Record>)> = Vec::new();
+        for r in rows {
+            let value = r.text(by);
+            match groups.iter_mut().find(|(v, _)| *v == value) {
+                Some((_, list)) => list.push(r),
+                None => groups.push((value, vec![r])),
+            }
+        }
+        // In the order the form lists its choices, else by value.
+        let choices = self.fields.get(by).map(|f| f.choices.as_slice()).unwrap_or_default();
+        let place = |v: &Option<String>| {
+            v.as_ref().and_then(|v| choices.iter().position(|c| c.name == *v)).unwrap_or(usize::MAX)
+        };
+        groups.sort_by(|(a, _), (b, _)| place(a).cmp(&place(b)).then_with(|| compare(a.as_deref(), b.as_deref())));
+        groups
+    }
+
     /// Choices sort as the form lists them; everything else by the answer.
     fn sort_value(&self, record: &Record, key: &str) -> Option<String> {
         let answer = record.text(key)?;
@@ -460,9 +528,26 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn part(&self, part: &Part, scope: &Scope) -> (Written, super::model::Digits) {
+    pub(super) fn part(&self, part: &Part, scope: &Scope) -> (Written, super::model::Digits) {
         match part {
             Part::Text { text } => (Written::Text(text.clone()), Default::default()),
+            Part::Field { key, format: format @ Format { otherwise: Some(other), .. } } => {
+                let own = Format { otherwise: None, empty: String::new(), ..format.clone() };
+                let (written, digits) = self.part(&Part::Field { key: key.clone(), format: own }, scope);
+                if written != Written::Nothing && written != Written::Text(String::new()) {
+                    return (written, digits);
+                }
+                // What is said about choices or units is about the first question only.
+                let format = Format {
+                    otherwise: None,
+                    code: false,
+                    replace: Default::default(),
+                    picked: None,
+                    area: None,
+                    ..format.clone()
+                };
+                self.part(&Part::Field { key: other.clone(), format }, scope)
+            }
             Part::Field { key, format } => {
                 let field = self.fields.get(key).copied();
                 let language = self.source.design.language;
@@ -480,7 +565,7 @@ impl<'a> Context<'a> {
                                 }
                                 let texts = written.into_iter().map(|w| w.into_text(format.digits));
                                 let texts: Vec<String> = texts.filter(|t| !t.is_empty()).collect();
-                                Written::Text(texts.join(format.separator.as_deref().unwrap_or(", ")))
+                                Written::Text(together(texts, format))
                             }
                             _ => self.pick(key, format, &entries.iter().collect::<Vec<_>>(), write),
                         }
@@ -493,8 +578,10 @@ impl<'a> Context<'a> {
                         }
                     }
                 };
-                (written, format.digits)
+                (as_amount(written, format), format.digits)
             }
+            // Blanks of a Word file, which knows them (report/word.rs).
+            Part::Sum { .. } => (Written::Nothing, Default::default()),
             Part::Auto { what, format } => {
                 let number = |n: usize| Written::Number(n as f64);
                 let written = match what {
@@ -506,6 +593,8 @@ impl<'a> Context<'a> {
                         None => number(scope.group + 1),
                     },
                     Auto::Count => number(scope.many.len()),
+                    // Only a Word file has other lists to point at (report/word.rs).
+                    Auto::InRows => Written::Nothing,
                     Auto::Today => write_date(self.source.today.and_time(NaiveTime::MIN), false, format),
                 };
                 (written, format.digits)
@@ -551,13 +640,34 @@ impl<'a> Context<'a> {
                 if numbers.is_empty() { nothing() } else { Written::Number(numbers.iter().sum()) }
             }
             Pick::All => {
-                let written: Vec<Written> = answered().map(&write).collect();
+                let several = self.fields.get(key).is_some_and(|f| f.kind == FieldKind::SelectMany);
+                let written: Vec<Written> = match several && format.picked.is_none() {
+                    false => answered().map(&write).collect(),
+                    // Two people who want a pump, one of them with a pipe, want two things.
+                    true => {
+                        let answers: Vec<String> = answered().filter_map(|r| r.text(key)).collect();
+                        let mut codes: Vec<&str> = answers.iter().flat_map(|a| a.split_whitespace()).collect();
+                        let mut seen = HashSet::new();
+                        codes.retain(|c| seen.insert(*c));
+                        let one = |c: &str| Record {
+                            answers: [(key.to_owned(), Value::String(c.to_owned()))].into_iter().collect(),
+                            ..Default::default()
+                        };
+                        codes.into_iter().map(|c| write(&one(c))).collect()
+                    }
+                };
                 if let Some(photos) = all_photos(&written) {
                     return photos;
                 }
+                // One answer stays the number or the date it is.
+                if let Some((first, others)) = written.split_first()
+                    && others.iter().all(|w| w == first)
+                {
+                    return first.clone();
+                }
                 let mut texts: Vec<String> = Vec::new();
                 for w in written {
-                    let text = w.into_text(format.digits);
+                    let text = as_amount(w, format).into_text(format.digits);
                     if !text.is_empty() && !texts.contains(&text) {
                         texts.push(text);
                     }
@@ -565,7 +675,7 @@ impl<'a> Context<'a> {
                 if texts.is_empty() {
                     return nothing();
                 }
-                Written::Text(texts.join(format.separator.as_deref().unwrap_or(", ")))
+                Written::Text(together(texts, format))
             }
         }
     }
@@ -588,7 +698,7 @@ impl<'a> Context<'a> {
 }
 
 impl<'a> Scope<'a> {
-    fn about(records: &'a [&'a Record]) -> Self {
+    pub(super) fn about(records: &'a [&'a Record]) -> Self {
         Scope { one: None, many: records, row_number: 1, number_in_group: 1, group: 0 }
     }
 }
@@ -605,7 +715,7 @@ fn all_photos(written: &[Written]) -> Option<Written> {
 
 /// The entries of a repeating group, each with the answers of its submission around it.
 /// A repeat inside a repeat gives one row per innermost entry.
-fn entries_of(record: &Record, repeat: &str) -> Vec<Record> {
+pub(super) fn entries_of(record: &Record, repeat: &str) -> Vec<Record> {
     for (key, value) in &record.answers {
         let Value::Array(items) = value else { continue };
         if key != repeat && !repeat.starts_with(&format!("{key}/")) {

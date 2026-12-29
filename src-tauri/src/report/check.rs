@@ -78,7 +78,7 @@ pub fn check(source: &Source) -> Vec<Finding> {
         one.odd_dates(source.today.year(), &mut out);
     }
     // A list that writes only the newest of each person has taken care of it.
-    if !source.design.sheets.iter().filter_map(|s| s.list.as_ref()).any(|l| l.newest_per.is_some()) {
+    if source.design.choices().iter().all(|c| c.newest_per.is_none()) {
         duplicates(source.schema, &records, &name, source.design.language, &mut out);
     }
     out
@@ -295,7 +295,7 @@ fn duplicates(schema: &FormSchema, records: &[&Record], name: &Names, language: 
 }
 
 /// How submissions are called: by the answer that holds a name, else by their number.
-pub struct Names(Option<(Field, usize)>);
+pub struct Names(Vec<Field>, usize);
 
 impl Names {
     /// `written`: what the report writes, which people know best.
@@ -315,14 +315,23 @@ impl Names {
             f.name.to_lowercase().contains("name")
                 || f.labels.iter().flatten().any(|l| l.contains("नाम") || l.to_lowercase().contains("name"))
         };
-        Self(known().find(named).or_else(|| known().next()).map(|f| (f.clone(), language)))
+        // A programme has a name too, but the same one for many: it tells nobody apart.
+        let own = |f: &&Field| {
+            let answers: Vec<String> = records.iter().filter_map(|r| r.text(&f.key)).collect();
+            let different: HashSet<&String> = answers.iter().collect();
+            !f.name.to_lowercase().contains("program") && different.len() * 2 >= answers.len()
+        };
+        let mut best: Vec<&Field> = known().filter(|f| named(f) && own(f)).collect();
+        best.extend(known().find(named).or_else(|| known().next()));
+        Self(best.into_iter().cloned().collect(), language)
     }
 
+    /// The first of them that has an answer: a firm, or the person when there is no firm.
     pub fn of(&self, record: &Record) -> String {
-        let name = self.0.as_ref().map(|(f, language)| {
-            write_answer(record, &f.key, Some(f), &Format::default(), *language).into_text(Default::default())
-        });
-        name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Submission {}", id(record)))
+        let write =
+            |f: &Field| write_answer(record, &f.key, Some(f), &Format::default(), self.1).into_text(Default::default());
+        let name = self.0.iter().map(write).find(|n| !n.is_empty());
+        name.unwrap_or_else(|| format!("Submission {}", id(record)))
     }
 }
 
@@ -376,4 +385,27 @@ pub(super) fn written_in<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<(&'a 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::values::records;
+    use super::*;
+
+    #[test]
+    fn submissions_are_named_by_what_tells_them_apart() {
+        let question = |name: &str, label: &str| json!({"type": "calculate", "name": name, "label": [label]});
+        let survey = [question("program_name", ""), question("office", "कार्यालयको नाम"), question("person", "नाम")];
+        let schema = FormSchema::from_content(&json!({"translations": [null], "survey": survey}));
+        let row = |id: i64, person: &str| json!({"_id": id, "program_name": "बीउ", "office": "बाँके", "person": person});
+        let name = |rows: &[Value]| {
+            let rows = records(&schema, rows);
+            let all: Vec<&Record> = rows.iter().collect();
+            Names::new(&schema, &[], &all, 0).of(all[0])
+        };
+        assert_eq!(name(&[row(1, "सीता"), row(2, "राम"), row(3, "हरि")]), "सीता");
+        assert_eq!(name(&[row(1, "")]), "बाँके");
+    }
 }

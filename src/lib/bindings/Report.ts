@@ -3,9 +3,14 @@ import type { Design } from "./Design";
 import type { Layout } from "./Layout";
 import type { ReportInfo } from "./ReportInfo";
 import type { SheetView } from "./SheetView";
+import type { WordView } from "./WordView";
 
 export type Report = { info: ReportInfo, design: Design, sheets: Array<SheetView>, 
 /**
  * Where the list of each sheet seems to be, in the order of `sheets`.
  */
-layouts: Array<Layout | null>, };
+layouts: Array<Layout | null>, 
+/**
+ * The template, when it is a Word file.
+ */
+word: WordView | null, };

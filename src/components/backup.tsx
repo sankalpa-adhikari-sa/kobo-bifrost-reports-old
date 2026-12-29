@@ -55,7 +55,7 @@ export function BackupRows() {
   const shown = last.current
   return (
     <>
-      <PanelRow icon={Save} title="Save a backup" text="All your reports with their Excel files, and your corrections, in one file. For a new computer, or if this one breaks.">
+      <PanelRow icon={Save} title="Save a backup" text="All your reports with their Excel and Word files, and your corrections, in one file. For a new computer, or if this one breaks.">
         <Button size="sm" pending={make.isPending} onClick={() => make.mutate()}>
           Save a backup
         </Button>

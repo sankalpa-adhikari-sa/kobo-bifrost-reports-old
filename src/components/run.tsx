@@ -1,11 +1,12 @@
-// "Create Excel file", from anywhere: what is happening, then the files.
+// "Create file", from anywhere: what is happening, then the files.
 import * as stylex from "@stylexjs/stylex"
 import { listen } from "@tauri-apps/api/event"
 import { useNavigate } from "@tanstack/react-router"
-import { FileSpreadsheet, FolderOpen, ListChecks } from "lucide-react"
+import { FolderOpen, ListChecks } from "lucide-react"
 import type { ReactNode } from "react"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
 
+import { fileKind } from "@/components/file-kind"
 import { Button } from "@/components/ui/button"
 import { Dialog } from "@/components/ui/dialog"
 import { Notice, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
@@ -17,21 +18,23 @@ import type { Scheduled } from "@/lib/bindings/Scheduled"
 import { plural } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
-type Report = { id: number; name: string }
+type Report = { id: number; name: string; word: boolean }
 /** `saved`: from the answers downloaded last time. `checked`: the same, and someone saw what looks odd. */
 type How = "saved" | "checked"
 type State = { report: Report; how?: How; progress?: Progress; result?: RunResult; error?: unknown }
 
 const RunContext = createContext<(report: Report, how?: How) => void>(() => {})
 
-/** Starts making a report's files. */
+/** Starts making a report's files. For a Word file it first asks what only people know. */
 export const useRun = () => useContext(RunContext)
 
 export function RunProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State | null>(null)
   const turn = useRef(0)
+  const navigate = useNavigate()
 
   const start = useCallback((report: Report, how?: How) => {
+    if (report.word && !how) return void navigate({ to: "/reports/$id/write", params: { id: report.id } })
     const mine = ++turn.current
     const update = (next: Omit<State, "report" | "how">) => mine === turn.current && setState({ report, how, ...next })
     update({})
@@ -40,7 +43,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
       .then((result) => update({ result }))
       .catch((error: unknown) => update({ error }))
       .finally(refreshAfterRun)
-  }, [])
+  }, [navigate])
 
   useEffect(() => {
     const stop = listen<Scheduled>("scheduled", ({ payload: { reportName, files, problem } }) => {
@@ -91,6 +94,7 @@ function RunDialog({
   const files = result?.files ?? []
   const [first] = files
   const toCheck = result?.toCheck ?? 0
+  const { name: kind, icon: Icon } = fileKind(report.word)
 
   const title = running
     ? `Creating “${report.name}”`
@@ -101,8 +105,8 @@ function RunDialog({
         : files.length === 0
         ? "There is nothing to write"
         : files.length === 1
-          ? "Your Excel file is ready"
-          : `${files.length} Excel files are ready`
+          ? `Your ${kind} file is ready`
+          : `${files.length} ${kind} files are ready`
 
   return (
     <Dialog
@@ -138,7 +142,7 @@ function RunDialog({
               Show in folder
             </Button>
             {files.length === 1 && (
-              <Button variant="primary" icon={FileSpreadsheet} onClick={() => open(first.id)}>
+              <Button variant="primary" icon={Icon} onClick={() => open(first.id)}>
                 Open
               </Button>
             )}
@@ -172,7 +176,7 @@ function RunDialog({
           <ul {...stylex.props(styles.files)}>
             {files.slice(0, 100).map((f) => (
               <li key={f.id} {...stylex.props(styles.file)}>
-                <FileSpreadsheet size={18} aria-hidden {...stylex.props(styles.icon)} />
+                <Icon size={18} aria-hidden {...stylex.props(styles.icon)} />
                 <span {...stylex.props(styles.name)}>
                   {f.name}
                   <span {...stylex.props(styles.count)}>{plural(f.submissions, "submission")}</span>
@@ -218,7 +222,7 @@ export function doing(progress: Progress | undefined): string {
   if (!progress) return "Connecting to KoboToolbox…"
   const { writing, photos, formName, done, total } = progress
   const count = (n: number) => n.toLocaleString("en")
-  if (writing) return total > 1 ? `Writing the Excel files: ${count(done)} of ${count(total)}` : "Writing the Excel file…"
+  if (writing) return total > 1 ? `Writing the files: ${count(done)} of ${count(total)}` : "Writing the file…"
   if (photos) return total > 0 ? `Downloading the photos: ${count(done)} of ${count(total)}` : "Downloading the photos…"
   if (total === 0) return `Reading “${formName}”…`
   return `Downloading “${formName}”: ${count(done)} of ${count(total)}`

@@ -1,10 +1,11 @@
 // What concerns the whole file: how many are made, their names, and other forms.
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { FileSpreadsheet, Plus, Trash2 } from "lucide-react"
+import { Plus, Trash2 } from "lucide-react"
 import type { ReactNode } from "react"
 import { useCallback, useState } from "react"
 
+import { fileKind } from "@/components/file-kind"
 import { useForms } from "@/components/form-list"
 import { QuestionPicker } from "@/components/question-picker"
 import { doing } from "@/components/run"
@@ -31,6 +32,8 @@ export function FilePanel() {
   const [linking, setLinking] = useState(false)
   const own = useCallback((q: Question) => !q.field.repeat, [])
   const { split } = design
+  const { word } = report.info
+  const { name: kind, icon } = fileKind(word)
   const setSplit = (kind: Split["kind"]) => {
     const names = [...catalog.byKey.values()].filter((q) => q.field.kind === "text" && !q.field.repeat && !q.field.name.startsWith("_")).map((q) => q.key)
     change((d) => splitAs(d, kind, new Set(names)))
@@ -44,9 +47,9 @@ export function FilePanel() {
       await client.invalidateQueries({ queryKey: ["report", report.info.id] })
       void client.invalidateQueries({ queryKey: ["preview", report.info.id] })
       void client.invalidateQueries({ queryKey: ["reports"] })
-      toast.done(`Now using ${name}`, { description: "Check that the answers are still in the right cells." })
+      toast.done(`Now using ${name}`, { description: `Check that the answers are still in the right ${word ? "blanks" : "cells"}.` })
     },
-    onError: (e) => toast.problem(e, "The Excel file was not replaced"),
+    onError: (e) => toast.problem(e, `The ${kind} file was not replaced`),
   })
   return (
     <div {...stylex.props(styles.panel)}>
@@ -97,8 +100,8 @@ export function FilePanel() {
         <LinkDialog open={linking} onClose={() => setLinking(false)} />
       </Part>
 
-      <Part title="Excel file" note={report.info.templateName}>
-        <Button size="sm" icon={FileSpreadsheet} pending={replace.isPending} style={styles.start} onClick={() => chooseTemplate().then((t) => t && replace.mutate(t), toast.problem)}>
+      <Part title={`${kind} file`} note={report.info.templateName}>
+        <Button size="sm" icon={icon} pending={replace.isPending} style={styles.start} onClick={() => chooseTemplate(word ? "word" : "excel").then((t) => t && replace.mutate(t), toast.problem)}>
           Use a newer version of the file
         </Button>
       </Part>

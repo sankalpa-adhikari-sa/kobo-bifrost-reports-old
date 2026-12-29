@@ -1,5 +1,5 @@
 //! Everything a person set up, in one file, for another computer or a bad day: a zip with the
-//! reports, their Excel templates and the corrected answers. No token and no submissions, but
+//! reports, their Excel and Word templates and the corrected answers. No token and no submissions, but
 //! corrections are answers, so the file is for its owner only.
 
 use std::io::{Cursor, Read, Write};
@@ -14,7 +14,7 @@ use crate::report::model::Design;
 use crate::schedule::Schedule;
 
 /// Raised when an older app could no longer read the file.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// More than anyone's reports: a small file could unpack to more than the memory holds.
 const LARGEST: u64 = 1024 * 1024 * 1024;
 

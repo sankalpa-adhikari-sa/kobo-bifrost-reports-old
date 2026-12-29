@@ -1,16 +1,22 @@
 // Changes to a design, each giving a new one. The rules of what a cell stands for match
 // `build` on the Rust side (src-tauri/src/report/build.rs).
+import type { Ask } from "./bindings/Ask"
 import type { Auto } from "./bindings/Auto"
+import type { BlankView } from "./bindings/BlankView"
 import type { CellContent } from "./bindings/CellContent"
 import type { Design } from "./bindings/Design"
 import type { Format } from "./bindings/Format"
 import type { Layout } from "./bindings/Layout"
 import type { ListDesign } from "./bindings/ListDesign"
 import type { Part } from "./bindings/Part"
+import type { PartDesign } from "./bindings/PartDesign"
 import type { SheetDesign } from "./bindings/SheetDesign"
 import type { SheetView } from "./bindings/SheetView"
 import type { Split } from "./bindings/Split"
+import type { WordDesign } from "./bindings/WordDesign"
+import type { WordView } from "./bindings/WordView"
 import { cellName, parseCell } from "./format"
+import type { Question } from "./questions"
 
 export const plainFormat: Format = {
   writeAs: "auto",
@@ -20,6 +26,8 @@ export const plainFormat: Format = {
   replace: {},
   picked: null,
   separator: null,
+  lastSeparator: null,
+  otherwise: null,
   empty: "",
   pick: "newest",
   decimals: null,
@@ -33,6 +41,7 @@ export const autoNames: Record<Auto, { label: string; hint: string }> = {
   groupNumber: { label: "Group number", hint: "1, 2, 3… for the groups" },
   groupLetter: { label: "Group letter", hint: "क, ख, ग… for the groups" },
   count: { label: "How many", hint: "The number of entries" },
+  inRows: { label: "In which rows", hint: "The numbers of these submissions in the file’s list: 1, 4, 5" },
   today: { label: "Today’s date", hint: "The day the file is made" },
 }
 
@@ -47,6 +56,11 @@ export const autoPart = (what: Auto, format: Partial<Format> = {}): Part => ({
   format: { ...plainFormat, ...format },
 })
 export const textPart = (text: string): Part => ({ kind: "text", text })
+export const sumPart = (formula: string, format: Partial<Format> = {}): Part => ({
+  kind: "sum",
+  formula,
+  format: { ...plainFormat, writeAs: "money", ...format },
+})
 
 /** What a row of the template turns into. */
 export type Zone = "list" | "old" | "head" | "foot" | "fixed"
@@ -225,7 +239,8 @@ export function splitBy(design: Design, key: string): Design {
 function splitAll(design: Design, names: ReadonlySet<string>): Design {
   const split = { ...design, split: { kind: "perSubmission" as const } }
   if (keysIn(design.fileName).some((k) => names.has(k))) return split
-  const used = design.sheets.flatMap((s) => Object.keys(s.cells).toSorted(byPlace).flatMap((c) => keysIn(s.cells[c]?.parts ?? [])))
+  const inWord = Object.values(design.word?.blanks ?? {}).flatMap((c) => keysIn(c?.parts ?? []))
+  const used = [...design.sheets.flatMap((s) => Object.keys(s.cells).toSorted(byPlace).flatMap((c) => keysIn(s.cells[c]?.parts ?? []))), ...inWord]
   const name = used.find((k) => names.has(k))
   return name ? { ...split, fileName: [...design.fileName, textPart(" "), fieldPart(name)] } : split
 }
@@ -240,10 +255,28 @@ export function nextLinkId(design: Design): string {
   for (let n = 1; ; n++) if (!design.links.some((l) => l.id === `l${n}`)) return `l${n}`
 }
 
+type Rules = Pick<WordDesign, "filters" | "sort" | "newestPer">
+
 /** Takes away a linked form and everything that used its answers. */
 export function removeLink(design: Design, id: string): Design {
   const gone = (key: string | null | undefined) => !!key?.startsWith(`${id}:`)
-  const parts = (list: Part[]) => list.filter((p) => !(p.kind === "field" && gone(p.key)))
+  const parts = (list: Part[]) =>
+    list
+      .filter((p) => !(p.kind === "field" && gone(p.key)))
+      .map((p) => (p.kind === "field" && gone(p.format.otherwise) ? { ...p, format: { ...p.format, otherwise: null } } : p))
+  const contents = <T extends Record<string, CellContent | undefined>>(all: T) =>
+    Object.fromEntries(
+      Object.entries(all)
+        .map(([at, c]) => [at, { parts: parts(c?.parts ?? []) }] as const)
+        .filter(([, c]) => c.parts.length > 0),
+    )
+  const rules = (r: Rules): Rules => ({
+    filters: r.filters.filter((f) => !gone(f.key)),
+    sort: r.sort.filter((x) => !gone(x.key)),
+    newestPer: gone(r.newestPer) ? null : r.newestPer,
+  })
+  const about = (p: PartDesign) => (p.each.kind === "value" ? p.each.key : p.each.kind === "entry" ? p.each.repeat : null)
+  const { word } = design
   return {
     ...design,
     links: design.links.filter((l) => l.id !== id),
@@ -251,18 +284,173 @@ export function removeLink(design: Design, id: string): Design {
     split: design.split.kind === "perValue" && gone(design.split.key) ? { kind: "oneFile" } : design.split,
     sheets: design.sheets.map((s) => ({
       ...s,
-      cells: Object.fromEntries(
-        Object.entries(s.cells)
-          .map(([cell, c]) => [cell, { parts: parts(c.parts) }] as const)
-          .filter(([, c]) => c.parts.length > 0),
-      ),
-      list: s.list && {
-        ...s.list,
-        filters: s.list.filters.filter((f) => !gone(f.key)),
-        sort: s.list.sort.filter((x) => !gone(x.key)),
-        newestPer: gone(s.list.newestPer) ? null : s.list.newestPer,
-        group: s.list.group && gone(s.list.group.by) ? null : s.list.group,
-      },
+      cells: contents(s.cells),
+      list: s.list && { ...s.list, ...rules(s.list), group: s.list.group && gone(s.list.group.by) ? null : s.list.group },
     })),
+    word: word && {
+      ...word,
+      ...rules(word),
+      blanks: contents(word.blanks),
+      parts: Object.fromEntries(Object.entries(word.parts).filter(([, p]) => p && !gone(about(p)))),
+    },
   }
+}
+
+// ---- Word files. The rules match `Writer` on the Rust side (src-tauri/src/report/word.rs). ----
+
+const noWord: WordDesign = { filters: [], sort: [], newestPer: null, blanks: {}, parts: {}, perFile: [], written: {}, without: [], chosen: {} }
+
+export const wordOf = (design: Design): WordDesign => design.word ?? noWord
+
+export const setWord = (design: Design, change: Partial<WordDesign>): Design => ({ ...design, word: { ...wordOf(design), ...change } })
+
+/** What goes into a blank; without anything the app asks for it every time. */
+export function setBlank(design: Design, id: string, parts: Part[]): Design {
+  const { [id]: _, ...others } = wordOf(design).blanks
+  return setWord(design, { blanks: parts.length > 0 ? { ...others, [id]: { parts } } : others })
+}
+
+export const setPart = (design: Design, id: string, part: PartDesign): Design => setWord(design, { parts: { ...wordOf(design).parts, [id]: part } })
+
+/** Someone can write it by hand, one copy after another. */
+export const isSimple = (view: WordView, id: string) => !view.parts.find((p) => p.id === id)?.nested && !view.blanks.some((b) => b.part === id && b.picture)
+
+/** What a part is written again for, also when nobody said so. */
+export function partDesign(view: WordView, word: WordDesign, id: string): PartDesign {
+  const simple = isSimple(view, id)
+  const design = word.parts[id] ?? { each: { kind: simple ? "written" : "asIs" }, mostFirst: false, atMost: null }
+  return design.each.kind === "written" && !simple ? { ...design, each: { kind: "asIs" } } : design
+}
+
+/** A blank here stands for one submission, or one entry of it, and not for many. */
+export function isOne(view: WordView, word: WordDesign, blank: BlankView): boolean {
+  if (!blank.part) return false
+  const { kind } = partDesign(view, word, blank.part).each
+  return kind === "submission" || kind === "entry"
+}
+
+/** A blank's name inside of its part, as a calculation calls it. */
+export const nameIn = (blank: BlankView) => (blank.part && blank.id.startsWith(`${blank.part}|`) ? blank.id.slice(blank.part.length + 1) : blank.id)
+
+/** The blanks a calculation in this one can use: those of its part, and of the parts around it. */
+export function sumNames(view: WordView, blank: BlankView): string[] {
+  const around: (string | null)[] = []
+  for (let id = blank.part; id; id = view.parts.find((p) => p.id === id)?.part ?? null) around.push(id)
+  const names = [...around, null].flatMap((part) => view.blanks.filter((b) => b.part === part && !b.picture && b.id !== blank.id).map(nameIn))
+  return [...new Set(names)]
+}
+
+/** Names in a calculation that no blank has. */
+export const unknownNames = (formula: string, names: readonly string[]) => [...formula.matchAll(/\[([^\]]*)\]/g)].map((m) => (m[1] ?? "").trim()).filter((n) => !names.includes(n))
+
+const has = (text: string, words: readonly string[]) => words.some((w) => text.toLocaleLowerCase().includes(w))
+
+/** How an answer is written into a blank, going by the blank's name and the language of the file. */
+export function blankFormat(view: WordView, blank: BlankView, question: Question, one: boolean): Partial<Format> {
+  if (blank.picture) return { photo: true }
+  const { kind } = question.field
+  const format: Partial<Format> = view.nepali ? { digits: "nepali" } : {}
+  if (kind === "date" || kind === "dateTime") {
+    const date = has(blank.name, ["महिना", "month"]) ? "bsMonth" : has(blank.name, ["आर्थिक वर्ष", "आ.व.", "fiscal year"]) ? "bsYear" : view.nepali ? "bsFull" : "dayFirst"
+    const pick = has(blank.name, ["सुरु", "शुरु", "देखि", "start", "from", "first"]) ? "smallest" : "largest"
+    return { ...format, date, pick: one ? "newest" : pick }
+  }
+  if (kind === "number" || kind === "calculated") {
+    if (has(blank.name, ["अक्षर", "in words"])) format.writeAs = "words"
+    else if (has(blank.name, ["रकम", "रु.", "लागत", "amount", "cost", "price"])) format.writeAs = "money"
+  }
+  if (one) return format
+  if (format.writeAs) return { ...format, pick: "sum" }
+  return { ...format, pick: "all", lastSeparator: view.nepali ? " तथा " : " and " }
+}
+
+/** What a part is written again for once a question lands in it: people mean a list of the answers. */
+function usualDesign(view: WordView, id: string, question: Question): PartDesign {
+  const part = view.parts.find((p) => p.id === id)
+  const photos = view.blanks.some((b) => b.part === id && b.picture)
+  const design = { mostFirst: false, atMost: photos && !part?.rows ? (part?.copies ?? null) : null }
+  // A chapter with lists in it is about one answer that many submissions have.
+  if (part?.nested) return { ...design, each: { kind: "value", key: question.key }, mostFirst: true }
+  const { repeat } = question.field
+  return { ...design, each: repeat && !question.key.includes(":") ? { kind: "entry", repeat } : { kind: "submission" } }
+}
+
+/**
+ * Puts one thing into a blank, replacing what was there. `repeated`: the part around it was not
+ * set up yet, so from now on it is written again for this.
+ */
+export function dropInBlank(design: Design, view: WordView, blank: BlankView, part: Part, question?: Question) {
+  let next = design
+  let repeated: PartDesign | null = null
+  if (question && blank.part && ["written", "asIs"].includes(partDesign(view, wordOf(design), blank.part).each.kind)) {
+    repeated = usualDesign(view, blank.part, question)
+    next = setPart(design, blank.part, repeated)
+  }
+  const one = isOne(view, wordOf(next), blank)
+  const format = question ? blankFormat(view, blank, question, one) : view.nepali ? { digits: "nepali" as const, date: "bsFull" as const } : { date: "dayFirst" as const }
+  const written = part.kind === "text" ? part : { ...part, format: { ...part.format, ...format } }
+  return { design: setBlank(next, blank.id, [written]), repeated }
+}
+
+/** Which questions go into the blanks, and into how many. */
+export function whereInWord(word: WordDesign): Map<string, number> {
+  const used = new Map<string, number>()
+  for (const content of Object.values(word.blanks)) {
+    for (const key of keysIn(content?.parts ?? [])) used.set(key, (used.get(key) ?? 0) + 1)
+  }
+  return used
+}
+
+/** The rows someone wrote into a table, up to the last one with something in it. */
+export function writtenRows(written: WordDesign["written"], path: string, names: readonly string[]): string[][] {
+  const rows: string[][] = []
+  for (const [key, text] of Object.entries(written)) {
+    if (!text || !key.startsWith(path)) continue
+    const [n, name] = [Number.parseInt(key.slice(path.length), 10), key.slice(key.indexOf("|", path.length) + 1)]
+    const column = names.indexOf(name)
+    if (!(n > 0) || column < 0) continue
+    while (rows.length < n) rows.push(names.map(() => ""))
+    const row = rows[n - 1]
+    if (row) row[column] = text
+  }
+  return rows
+}
+
+export function writeRows(written: WordDesign["written"], path: string, names: readonly string[], rows: readonly (readonly string[])[]): WordDesign["written"] {
+  const mine = (key: string) => key.startsWith(path) && names.includes(key.slice(key.indexOf("|", path.length) + 1))
+  const others = Object.entries(written).filter(([key]) => !mine(key))
+  const next = rows.flatMap((row, n) => names.flatMap((name, c) => (row[c] ? [[`${path}${n + 1}|${name}`, row[c]] as const] : [])))
+  return Object.fromEntries([...others, ...next])
+}
+
+/** Several cells copied from a table land in the cells right of and below the one they are pasted into. */
+export function pasteRows(rows: readonly (readonly string[])[], text: string, row: number, column: number, columns: number): string[][] {
+  const next = rows.map((r) => [...r])
+  const lines = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n")
+  lines.forEach((line, i) => {
+    while (next.length <= row + i) next.push(Array.from({ length: columns }, () => ""))
+    line.split("\t").forEach((cell, c) => {
+      const target = next[row + i]
+      if (target && column + c < columns) target[column + c] = cell.trim()
+    })
+  })
+  return next
+}
+
+/** What a path starts with when it is about one of several files: `@12|`. */
+export const fileOf = (path: string) => (path.startsWith("@") ? path.slice(0, path.indexOf("|") + 1) : "")
+
+/** What is short enough to be asked in a table with a row for every file. */
+export const inTable = (ask: Ask) => !!fileOf(ask.path) && !ask.long && ask.rows.length === 0 && ask.photos.length === 0
+
+export type FileColumn = { name: string; label: string; choices: string[] }
+
+/** The columns of that table. A file's path and a column's name are the path of the cell. */
+export function fileColumns(asks: readonly Ask[]): FileColumn[] {
+  const columns = new Map<string, FileColumn>()
+  for (const a of asks) {
+    const name = a.path.slice(fileOf(a.path).length)
+    if (inTable(a) && !columns.has(name)) columns.set(name, { name, label: a.name, choices: a.choices })
+  }
+  return [...columns.values()]
 }

@@ -69,7 +69,7 @@ function Connection() {
         open={asking === "disconnect"}
         onClose={() => setAsking(null)}
         title="Disconnect from KoboToolbox?"
-        description="The token, the downloaded submissions and your corrections are removed from this computer. Your reports and the Excel files you created stay. To keep the corrections, save a backup first."
+        description="The token, the downloaded submissions and your corrections are removed from this computer. Your reports and the files you created stay. To keep the corrections, save a backup first."
         action="Disconnect"
         pending={disconnect.isPending}
         onConfirm={() => disconnect.mutate()}
@@ -82,13 +82,13 @@ function Folder() {
   const client = useQueryClient()
   const { data } = useQuery(queries.status)
   const choose = async () => {
-    const folder = await open({ directory: true, title: "Where should new Excel files go?" })
+    const folder = await open({ directory: true, title: "Where should new files go?" })
     if (!folder) return
     await api.setOutputFolder(folder)
     await client.invalidateQueries({ queryKey: queries.status.queryKey })
   }
   return (
-    <PanelRow icon={FolderOpen} title="Folder for new Excel files" text={<span data-selectable>{data?.outputFolder}</span>}>
+    <PanelRow icon={FolderOpen} title="Folder for new files" text={<span data-selectable>{data?.outputFolder}</span>}>
       <Button size="sm" icon={FolderOpen} onClick={() => api.openOutputFolder().catch(toast.problem)}>
         Open
       </Button>

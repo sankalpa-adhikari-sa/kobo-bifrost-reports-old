@@ -2,9 +2,10 @@ import { dropTargetForExternal } from "@atlaskit/pragmatic-drag-and-drop/externa
 import { containsFiles, getFiles } from "@atlaskit/pragmatic-drag-and-drop/external/file"
 import * as stylex from "@stylexjs/stylex"
 import { open } from "@tauri-apps/plugin-dialog"
-import { FileSpreadsheet, Upload } from "lucide-react"
+import { Upload } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 
+import { fileKind, isWordFile } from "@/components/file-kind"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import type { TemplateSource } from "@/lib/bindings/TemplateSource"
@@ -12,10 +13,14 @@ import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 export type Template = { name: string; source: TemplateSource }
 
-const ENDINGS = /\.(xlsx|xlsm|xltx|xltm)$/i
+const EXCEL = ["xlsx", "xlsm", "xltx", "xltm"]
+const WORD = ["docx", "docm", "dotx", "dotm"]
+const ENDINGS = new RegExp(`\\.(${[...EXCEL, ...WORD].join("|")})$`, "i")
 
-export async function chooseTemplate(): Promise<Template | null> {
-  const path = await open({ title: "Choose your Excel file", filters: [{ name: "Excel files", extensions: ["xlsx", "xlsm", "xltx", "xltm"] }] })
+/** `only`: for a report that already fills a file of one kind. */
+export async function chooseTemplate(only?: "excel" | "word"): Promise<Template | null> {
+  const [name, extensions] = only === "excel" ? ["Excel files", EXCEL] : only === "word" ? ["Word files", WORD] : ["Excel and Word files", [...EXCEL, ...WORD]]
+  const path = await open({ title: "Choose your file", filters: [{ name, extensions }] })
   return path ? { name: path.split(/[\\/]/).at(-1) ?? path, source: { kind: "path", path } } : null
 }
 
@@ -28,7 +33,7 @@ function readDropped(file: File): Promise<Template> {
   })
 }
 
-/** Takes an Excel file, dropped on it or chosen in a window. */
+/** Takes an Excel or Word file, dropped on it or chosen in a window. */
 export function TemplateDrop({ value, onChange }: { value: Template | null; onChange: (template: Template) => void }) {
   const area = useRef<HTMLDivElement>(null)
   const [over, setOver] = useState(false)
@@ -44,18 +49,20 @@ export function TemplateDrop({ value, onChange }: { value: Template | null; onCh
       onDrop: ({ source }) => {
         setOver(false)
         const file = getFiles({ source }).find((f) => ENDINGS.test(f.name))
-        if (!file) return toast.problem(new Error("Drop an Excel file, ending in .xlsx. An older .xls file has to be saved as .xlsx in Excel first."))
+        if (!file) return toast.problem(new Error("Drop an Excel or Word file, ending in .xlsx or .docx. An older .xls or .doc file has to be saved in the newer format first."))
         readDropped(file).then(take, toast.problem)
       },
     })
   }, [])
 
+  const { icon: Icon } = fileKind(isWordFile(value?.name ?? ""))
   return (
     <div ref={area} {...stylex.props(styles.area, over && styles.over, !!value && styles.filled)}>
-      {value ? <FileSpreadsheet size={22} aria-hidden {...stylex.props(styles.chosen)} /> : <Upload size={22} aria-hidden {...stylex.props(styles.faint)} />}
+      {value ? <Icon size={22} aria-hidden {...stylex.props(styles.chosen)} /> : <Upload size={22} aria-hidden {...stylex.props(styles.faint)} />}
       <div {...stylex.props(styles.text)}>
-        <span {...stylex.props(styles.name)}>{value ? value.name : "Drop your Excel file here"}</span>
+        <span {...stylex.props(styles.name)}>{value ? value.name : "Drop your Excel or Word file here"}</span>
         {!value && <span {...stylex.props(styles.faint)}>The file you fill in by hand today. It is copied; the original never changes.</span>}
+        {!value && <span {...stylex.props(styles.faint)}>In a Word file, put what changes in square brackets, such as [Name].</span>}
       </div>
       <Button onClick={() => chooseTemplate().then((t) => t && onChange(t), toast.problem)}>{value ? "Choose another" : "Choose file"}</Button>
     </div>

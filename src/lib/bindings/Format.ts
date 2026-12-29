@@ -27,6 +27,14 @@ picked: string | null,
  */
 separator: string | null, 
 /**
+ * Between the last two of them, as "and".
+ */
+lastSeparator: string | null, 
+/**
+ * Another question to take the answer of, when this one has none.
+ */
+otherwise: string | null, 
+/**
  * Written when there is no answer.
  */
 empty: string, 

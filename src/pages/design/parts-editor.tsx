@@ -1,11 +1,11 @@
-// The pieces a cell or a file name is made of, one after another.
+// The pieces a cell, a blank or a file name is made of, one after another.
 import { attachClosestEdge } from "@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/attach-closest-edge"
 import { extractClosestEdge } from "@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge"
 import { reorderWithEdge } from "@atlaskit/pragmatic-drag-and-drop-hitbox/util/reorder-with-edge"
 import { draggable, dropTargetForElements } from "@atlaskit/pragmatic-drag-and-drop/element/adapter"
 import { combine } from "@atlaskit/pragmatic-drag-and-drop/utils/combine"
 import * as stylex from "@stylexjs/stylex"
-import { ChevronDown, GripVertical, Hash, Plus, Sparkles, Trash2, Type } from "lucide-react"
+import { Calculator, ChevronDown, GripVertical, Hash, Plus, Sparkles, Trash2, Type } from "lucide-react"
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react"
 
 import { KindIcon } from "@/components/kind-icon"
@@ -16,12 +16,12 @@ import { Menu } from "@/components/ui/menu"
 import type { Auto } from "@/lib/bindings/Auto"
 import type { Format } from "@/lib/bindings/Format"
 import type { Part } from "@/lib/bindings/Part"
-import { autoNames, autoPart, fieldPart, textPart } from "@/lib/design"
+import { autoNames, autoPart, fieldPart, sumPart, textPart } from "@/lib/design"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { partName } from "./chips"
 import { useEditor } from "./context"
-import { FormatOptions } from "./format-options"
+import { FormatOptions, SumOptions } from "./format-options"
 
 type Props = {
   parts: Part[]
@@ -29,16 +29,21 @@ type Props = {
   onChange: (parts: Part[], tag?: string) => void
   many: boolean
   autos: readonly Auto[]
+  /** Blanks a calculation can use. Without them there are no calculations here. */
+  sums?: readonly string[]
+  /** How a new piece is written at first. */
+  usual?: (part: Part) => Part
 }
 
-export function PartsEditor({ parts, onChange, many, autos }: Props) {
+export function PartsEditor({ parts, onChange, many, autos, sums, usual }: Props) {
   const { catalog } = useEditor()
   const list = useId()
   // A single answer shows its options until someone closes them.
   const [chosen, setOpen] = useState<number | null>()
   const open = chosen === undefined ? (parts.length === 1 ? 0 : null) : chosen
   const set = (i: number, part: Part, tag?: string) => onChange(parts.map((p, n) => (n === i ? part : p)), tag)
-  const add = (part: Part) => {
+  const add = (added: Part) => {
+    const part = usual ? usual(added) : added
     // Two pieces side by side read better with a space between them.
     const before = parts.at(-1)
     const spaced = before && before.kind !== "text" && part.kind !== "text" ? [...parts, textPart(" "), part] : [...parts, part]
@@ -57,6 +62,7 @@ export function PartsEditor({ parts, onChange, many, autos }: Props) {
               list={list}
               part={part}
               many={many}
+              sums={sums}
               alone={parts.length === 1}
               open={open === i}
               onOpen={() => setOpen(open === i ? null : i)}
@@ -96,6 +102,11 @@ export function PartsEditor({ parts, onChange, many, autos }: Props) {
           }
           items={autos.map((a) => ({ label: autoNames[a].label, onClick: () => add(autoPart(a)) }))}
         />
+        {sums && (
+          <Button size="sm" icon={Calculator} onClick={() => add(sumPart(""))}>
+            Calculation
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -106,6 +117,7 @@ type RowProps = {
   list: string
   part: Part
   many: boolean
+  sums?: readonly string[]
   /** Nothing else is in the cell. */
   alone: boolean
   open: boolean
@@ -115,7 +127,7 @@ type RowProps = {
   onMove: (from: number, to: (parts: Part[]) => Part[]) => void
 }
 
-function PartRow({ index, list, part, many, alone, open, onOpen, onChange, onRemove, onMove }: RowProps) {
+function PartRow({ index, list, part, many, sums, alone, open, onOpen, onChange, onRemove, onMove }: RowProps) {
   const { catalog, design } = useEditor()
   const row = useRef<HTMLLIElement>(null)
   const grip = useRef<HTMLSpanElement>(null)
@@ -146,7 +158,7 @@ function PartRow({ index, list, part, many, alone, open, onOpen, onChange, onRem
 
   const question = part.kind === "field" ? catalog.byKey.get(part.key) : undefined
   const missing = part.kind === "field" && !question
-  const formatted = part.kind === "field" || (part.kind === "auto" && part.what === "today")
+  const formatted = part.kind === "field" || part.kind === "sum" || (part.kind === "auto" && part.what === "today")
   const setFormat = (change: Partial<Format>) => {
     if (part.kind !== "text") onChange({ ...part, format: { ...part.format, ...change } }, `format-${list}-${index}-${Object.keys(change).join()}`)
   }
@@ -160,7 +172,7 @@ function PartRow({ index, list, part, many, alone, open, onOpen, onChange, onRem
           <Input aria-label="Text" value={part.text} placeholder="Type some text" onValueChange={(text) => onChange({ ...part, text }, `text-${list}-${index}`)} style={styles.textInput} />
         ) : (
           <button type="button" aria-expanded={formatted ? open : undefined} disabled={!formatted} onClick={onOpen} {...stylex.props(styles.name)}>
-            {question ? <KindIcon kind={question.field.kind} /> : <Hash size={14} aria-hidden {...stylex.props(styles.faint)} />}
+            {question ? <KindIcon kind={question.field.kind} /> : part.kind === "sum" ? <Calculator size={14} aria-hidden {...stylex.props(styles.faint)} /> : <Hash size={14} aria-hidden {...stylex.props(styles.faint)} />}
             <span {...stylex.props(styles.label, missing && styles.missing)}>
               {partName(part, catalog)}
               {missing && " (no longer in the form)"}
@@ -170,7 +182,12 @@ function PartRow({ index, list, part, many, alone, open, onOpen, onChange, onRem
         )}
         <Button variant="ghost" size="iconSm" icon={Trash2} aria-label="Remove" onClick={onRemove} />
       </div>
-      {open && part.kind !== "text" && formatted && (
+      {open && part.kind === "sum" && (
+        <div {...stylex.props(styles.options)}>
+          <SumOptions formula={part.formula} names={sums ?? []} onFormula={(formula) => onChange({ ...part, formula }, `sum-${list}-${index}`)} format={part.format} onChange={setFormat} />
+        </div>
+      )}
+      {open && part.kind !== "text" && part.kind !== "sum" && formatted && (
         <div {...stylex.props(styles.options)}>
           <FormatOptions
             format={part.format}

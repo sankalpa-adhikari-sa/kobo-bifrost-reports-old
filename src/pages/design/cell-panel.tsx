@@ -8,11 +8,12 @@ import { cellAt, setCell, zoneOf } from "@/lib/design"
 import { parseCell } from "@/lib/format"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
-import { useEditor } from "./context"
+import { type SheetEditor, useEditor, useSheet } from "./context"
 import { PartsEditor } from "./parts-editor"
 
 export function CellPanel() {
-  const { cell, sheet, view, layout, change } = useEditor()
+  const { change } = useEditor()
+  const { cell, sheet, view, layout } = useSheet()
   if (!cell) {
     return (
       <div {...stylex.props(styles.none)}>
@@ -78,7 +79,7 @@ export function CellPanel() {
 }
 
 /** The lowest heading over a column, also when it is merged over several. */
-function headingOf(rows: ReturnType<typeof useEditor>["view"]["rows"], [from, to]: [number, number], col: number): string {
+function headingOf(rows: SheetEditor["view"]["rows"], [from, to]: [number, number], col: number): string {
   for (let r = to; r >= from; r--) {
     const found = rows.find((x) => x.row === r)?.cells.find((c) => c.text.trim() && col >= c.col && col < c.col + (c.span?.[0] ?? 1))
     if (found) return found.text.trim().replace(/\s+/g, " ")

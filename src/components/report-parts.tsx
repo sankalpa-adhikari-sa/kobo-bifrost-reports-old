@@ -6,6 +6,7 @@ import { save } from "@tauri-apps/plugin-dialog"
 import { Copy, ListChecks, PencilLine, Share2, SlidersHorizontal, Trash2 } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
 
+import { fileKind } from "@/components/file-kind"
 import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/controls"
 import { Confirm, Dialog } from "@/components/ui/dialog"
@@ -79,7 +80,7 @@ export function useReportActions({ onDeleted }: { onDeleted?: () => void } = {})
           open={asking?.what === "delete"}
           onClose={close}
           title={`Delete “${report.name}”?`}
-          description="Its setup is lost. The Excel files it already created stay in their folder."
+          description="Its setup is lost. The files it already created stay in their folder."
           action="Delete report"
           pending={remove.isPending}
           onConfirm={() => remove.mutate(report)}
@@ -119,7 +120,7 @@ function ShareDialog({ report, open, onClose }: { report: ReportInfo; open: bool
         </Button>
       }
     >
-      <Notice tone="warn">Your Excel file “{report.templateName}” goes along as it is, with any names or numbers already written in it.</Notice>
+      <Notice tone="warn">Your {fileKind(report.word).name} file “{report.templateName}” goes along as it is, with any names or numbers already written in it.</Notice>
       <p {...stylex.props(styles.about)}>Submissions, created files and your token are not in it. Your colleague needs their own KoboToolbox account that can see the form.</p>
     </Dialog>
   )
@@ -146,7 +147,7 @@ function RenameDialog({ report, open, onClose }: { report: ReportInfo; open: boo
           rename.mutate()
         }}
       >
-        <Field label="Name" help="Names in the Excel file name stay as you set them up.">
+        <Field label="Name" help="The names of its files stay as you set them up.">
           <Input value={name} onValueChange={setName} autoFocus onFocus={(e) => e.currentTarget.select()} />
         </Field>
         <Button type="submit" variant="primary" pending={rename.isPending} disabled={!name.trim()} style={styles.submit}>

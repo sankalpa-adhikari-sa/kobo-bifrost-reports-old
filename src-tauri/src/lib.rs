@@ -4,6 +4,7 @@ pub mod bs_date;
 mod commands;
 pub mod core;
 pub mod db;
+pub mod docx;
 pub mod error;
 pub mod kobo;
 pub mod photo;
@@ -100,6 +101,8 @@ pub fn run() {
             commands::open_shared,
             commands::add_shared,
             commands::delete_report,
+            commands::get_asks,
+            commands::get_photo,
             commands::check_report,
             commands::accept_findings,
             commands::get_submission,

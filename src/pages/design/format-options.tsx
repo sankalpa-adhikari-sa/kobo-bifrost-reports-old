@@ -1,25 +1,34 @@
 // How one answer is written: only the choices that make sense for its kind of question.
 import * as stylex from "@stylexjs/stylex"
-import { useState } from "react"
+import { Plus } from "lucide-react"
+import { useRef, useState } from "react"
 
 import { QuestionPicker } from "@/components/question-picker"
 import { Button } from "@/components/ui/button"
 import { Checkbox, Field, Input, Select } from "@/components/ui/controls"
+import { Menu } from "@/components/ui/menu"
 import type { AreaUnit } from "@/lib/bindings/AreaUnit"
+import type { DateStyle } from "@/lib/bindings/DateStyle"
 import type { FieldKind } from "@/lib/bindings/FieldKind"
 import type { Format } from "@/lib/bindings/Format"
+import type { Pick } from "@/lib/bindings/Pick"
+import type { WriteAs } from "@/lib/bindings/WriteAs"
+import { unknownNames } from "@/lib/design"
 import { labelIn, type Question } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { useEditor } from "./context"
 
-const dates = [
+const dates: { value: DateStyle; label: string; hint: string }[] = [
   { value: "excel", label: "Excel date", hint: "Looks as the cell is formatted" },
   { value: "bs", label: "Nepali date", hint: "2083/9/14" },
+  { value: "bsFull", label: "Nepali date, two digits", hint: "2083/09/14" },
   { value: "bsLong", label: "Nepali date, long", hint: "14 पुस 2083" },
+  { value: "bsMonth", label: "Nepali month", hint: "पुस, 2083" },
+  { value: "bsYear", label: "Nepali fiscal year", hint: "2083/084" },
   { value: "iso", label: "Year first", hint: "2026-12-29" },
   { value: "dayFirst", label: "Day first", hint: "29/12/2026" },
-] as const
+]
 
 const digits = [
   { value: "asIs", label: "As they are" },
@@ -27,14 +36,27 @@ const digits = [
   { value: "latin", label: "English digits 012" },
 ] as const
 
-const picks = [
+const picksOf = (isDate: boolean): { value: Pick; label: string }[] => [
   { value: "newest", label: "The newest answer" },
   { value: "oldest", label: "The oldest answer" },
   { value: "all", label: "Every different answer" },
-  { value: "sum", label: "All added up" },
-  { value: "smallest", label: "The smallest" },
-  { value: "largest", label: "The largest" },
-] as const
+  ...(isDate ? [] : [{ value: "sum" as const, label: "All added up" }]),
+  { value: "smallest", label: isDate ? "The earliest date" : "The smallest" },
+  { value: "largest", label: isDate ? "The latest date" : "The largest" },
+]
+
+const inExcel: { value: WriteAs; label: string; hint?: string }[] = [
+  { value: "auto", label: "Automatic", hint: "Numbers as numbers, the rest as text" },
+  { value: "text", label: "Always text", hint: "Keeps 0 at the start, as in phone numbers" },
+  { value: "number", label: "Always a number", hint: "So Excel can add it up" },
+  { value: "words", label: "An amount in words", hint: "एक हजार दुई सय रुपैया" },
+]
+
+const inWord: { value: WriteAs; label: string; hint?: string }[] = [
+  { value: "auto", label: "As answered" },
+  { value: "money", label: "An amount", hint: "1,49,589.00" },
+  { value: "words", label: "An amount in words", hint: "एक हजार दुई सय रुपैया" },
+]
 
 const units: { value: AreaUnit; label: string }[] = [
   { value: "kattha", label: "Kattha" },
@@ -46,7 +68,7 @@ const units: { value: AreaUnit; label: string }[] = [
   { value: "hectare", label: "Hectare" },
 ]
 
-type Props = {
+type FormatProps = {
   format: Format
   onChange: (change: Partial<Format>) => void
   /** None for today's date. */
@@ -58,18 +80,24 @@ type Props = {
   alone: boolean
 }
 
-export function FormatOptions({ format, onChange, question, kind, many, alone }: Props) {
+export function FormatOptions({ format, onChange, question, kind, many, alone }: FormatProps) {
+  const { report, catalog } = useEditor()
+  const { word } = report.info
   const isDate = kind === "date" || kind === "dateTime"
   const isChoice = kind === "selectOne" || kind === "selectMany"
-  const isNumber = kind === "number" || kind === "calculated"
+  // What a form works out is a number or a text; its example tells which.
+  const isNumber = kind === "number" || (kind === "calculated" && !/[^\d०-९.,\s-]/.test(question?.sample ?? ""))
+  // In Word there is no cell to say how a date looks.
+  const date = word && format.date === "excel" ? "iso" : format.date
+  const several = !format.picked && (kind === "selectMany" || (many && format.pick === "all")) && kind !== "photo"
   return (
     <div {...stylex.props(styles.options)}>
       {many && (
         <Field label="When there are several submissions, write">
-          <Select value={format.pick} onChange={(pick) => onChange({ pick })} options={picks} />
+          <Select value={format.pick} onChange={(pick) => onChange({ pick })} options={picksOf(isDate)} />
         </Field>
       )}
-      {kind === "photo" && (
+      {kind === "photo" && !word && (
         <Field
           label="Write"
           help={format.photo ? (alone ? "It is made to fit the cell. Rows of a list get taller for it." : "A photo needs the cell for itself. Next to other things only its file name is written.") : undefined}
@@ -86,39 +114,95 @@ export function FormatOptions({ format, onChange, question, kind, many, alone }:
       )}
       {(isDate || (kind === "calculated" && format.date !== "excel")) && (
         <Field label="Write the date as">
-          <Select value={format.date} onChange={(date) => onChange({ date })} options={dates} />
+          <Select value={date} onChange={(next) => onChange({ date: next })} options={word ? dates.filter((d) => d.value !== "excel") : dates} />
         </Field>
       )}
       {isChoice && question && <ChoiceOptions format={format} onChange={onChange} question={question} />}
+      {several && <Between format={format} onChange={onChange} />}
       {isNumber && <NumberOptions format={format} onChange={onChange} />}
-      {(isNumber || kind === "text") && (
+      {(isNumber || kind === "text" || kind === "calculated") && (
         <Field label="Write it as">
-          <Select
-            value={format.writeAs}
-            onChange={(writeAs) => onChange({ writeAs })}
-            options={[
-              { value: "auto", label: "Automatic", hint: "Numbers as numbers, the rest as text" },
-              { value: "text", label: "Always text", hint: "Keeps 0 at the start, as in phone numbers" },
-              { value: "number", label: "Always a number", hint: "So Excel can add it up" },
-            ]}
-          />
+          <Select value={word && !inWord.some((o) => o.value === format.writeAs) ? "auto" : format.writeAs} onChange={(writeAs) => onChange({ writeAs })} options={word ? inWord : inExcel} />
         </Field>
       )}
-      {(!isDate || format.date !== "excel") && kind !== "media" && kind !== "photo" && (
+      {(!isDate || date !== "excel") && kind !== "media" && kind !== "photo" && (
         <Field label="Digits">
           <Select value={format.digits} onChange={(d) => onChange({ digits: d })} options={digits} />
         </Field>
       )}
       {question && !format.picked && (
-        <Field label="When there is no answer, write">
-          <Input value={format.empty} placeholder="Nothing" onValueChange={(empty) => onChange({ empty })} />
+        <>
+          <Field label="When there is no answer, take that of">
+            <QuestionPicker catalog={catalog} value={format.otherwise} none="No other question" only={(q) => q.key !== question.key} onChange={(otherwise) => onChange({ otherwise })} />
+          </Field>
+          <Field label={format.otherwise ? "When both have none, write" : "Or write"}>
+            <Input value={format.empty} placeholder="Nothing" onValueChange={(empty) => onChange({ empty })} />
+          </Field>
+        </>
+      )}
+    </div>
+  )
+}
+
+const betweens = [
+  { value: ", ", label: "Comma" },
+  { value: "\n", label: "New line" },
+  { value: " / ", label: "Slash" },
+  { value: " र ", label: "र" },
+  { value: " तथा ", label: "तथा" },
+  { value: " and ", label: "and" },
+]
+
+function Between({ format, onChange }: { format: Format; onChange: FormatProps["onChange"] }) {
+  const between = format.separator ?? ", "
+  return (
+    <div {...stylex.props(styles.pair)}>
+      <Field label="Between them">
+        <Select value={between} onChange={(s) => onChange({ separator: s === ", " ? null : s })} options={betweens} />
+      </Field>
+      <Field label="Before the last">
+        <Select value={format.lastSeparator ?? ""} onChange={(s) => onChange({ lastSeparator: s || null })} options={[{ value: "", label: "The same" }, ...betweens.filter((o) => o.value !== between)]} />
+      </Field>
+    </div>
+  )
+}
+
+/** A calculation with other blanks: `[total cost] * 50%`. */
+export function SumOptions({ formula, names, onFormula, format, onChange }: { formula: string; names: readonly string[]; onFormula: (formula: string) => void; format: Format; onChange: FormatProps["onChange"] }) {
+  const input = useRef<HTMLInputElement>(null)
+  const [unknown] = unknownNames(formula, names)
+  const insert = (name: string) => {
+    const at = input.current?.selectionStart ?? formula.length
+    onFormula(`${formula.slice(0, at)}[${name}]${formula.slice(at)}`)
+    input.current?.focus()
+  }
+  return (
+    <div {...stylex.props(styles.options)}>
+      <Field label="Calculate" error={unknown === undefined ? null : `There is no blank called “${unknown}” that can be used here.`} help="With + − × ÷ and %, such as [Total] * 50%.">
+        <Input ref={input} value={formula} placeholder="[Total] * 50%" onValueChange={onFormula} />
+      </Field>
+      <Menu
+        align="start"
+        trigger={
+          <Button size="sm" icon={Plus} style={styles.start}>
+            Another blank
+          </Button>
+        }
+        items={names.map((label) => ({ label, onClick: () => insert(label) }))}
+      />
+      <Field label="Write it as">
+        <Select value={format.writeAs} onChange={(writeAs) => onChange({ writeAs })} options={[...inWord.slice(1), { value: "number", label: "A plain number" }]} />
+      </Field>
+      {format.writeAs !== "words" && (
+        <Field label="Digits">
+          <Select value={format.digits} onChange={(d) => onChange({ digits: d })} options={digits} />
         </Field>
       )}
     </div>
   )
 }
 
-function NumberOptions({ format, onChange }: Pick<Props, "format" | "onChange">) {
+function NumberOptions({ format, onChange }: { format: Format; onChange: FormatProps["onChange"] }) {
   const { catalog } = useEditor()
   const { area } = format
   return (
@@ -157,7 +241,7 @@ function NumberOptions({ format, onChange }: Pick<Props, "format" | "onChange">)
 
 const YES = ["yes", "y", "true", "1", "ho", "xa", "chha", "cha"]
 
-function ChoiceOptions({ format, onChange, question }: { format: Format; onChange: Props["onChange"]; question: Question }) {
+function ChoiceOptions({ format, onChange, question }: { format: Format; onChange: FormatProps["onChange"]; question: Question }) {
   const { design } = useEditor()
   const { choices, kind } = question.field
   const names = choices.map((c) => ({ value: c.name, label: labelIn(c.labels, design.language, c.name) }))
@@ -189,20 +273,6 @@ function ChoiceOptions({ format, onChange, question }: { format: Format; onChang
         </div>
       ) : (
         <>
-          {many && (
-            <Field label="Between the answers">
-              <Select
-                value={format.separator ?? ", "}
-                onChange={(s) => onChange({ separator: s === ", " ? null : s })}
-                options={[
-                  { value: ", ", label: "Comma" },
-                  { value: "\n", label: "New line" },
-                  { value: " / ", label: "Slash" },
-                  { value: " र ", label: "र" },
-                ]}
-              />
-            </Field>
-          )}
           <Checkbox label="Write the short code instead of the label" checked={format.code} onChange={(code) => onChange({ code })} />
           {choices.length > 0 && choices.length <= 60 && (
             <div {...stylex.props(styles.words)}>
@@ -240,6 +310,7 @@ function ChoiceOptions({ format, onChange, question }: { format: Format; onChang
 
 const styles = stylex.create({
   options: { display: "flex", flexDirection: "column", gap: space[3] },
+  start: { alignSelf: "flex-start" },
   inner: { display: "flex", flexDirection: "column", gap: space[3], paddingInlineStart: space[3], borderInlineStartWidth: 2, borderInlineStartStyle: "solid", borderInlineStartColor: colors.border },
   pair: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: space[2] },
   words: { display: "flex", flexDirection: "column", gap: space[2] },
