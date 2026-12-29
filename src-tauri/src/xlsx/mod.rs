@@ -4,6 +4,7 @@
 pub mod dom;
 pub mod fill;
 pub mod package;
+pub mod pictures;
 pub mod refs;
 pub mod styles;
 pub mod view;

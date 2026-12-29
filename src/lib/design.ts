@@ -23,6 +23,7 @@ export const plainFormat: Format = {
   empty: "",
   pick: "newest",
   decimals: null,
+  photo: false,
   area: null,
 }
 

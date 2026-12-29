@@ -188,6 +188,10 @@ fn escape_into(text: &str, attribute: bool, out: &mut String) {
 }
 
 impl Document {
+    pub fn new(root: Element) -> Self {
+        Self { prolog: String::new(), root }
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
             .map_err(|_| Error::bad_template("it is not saved as UTF-8"))?;

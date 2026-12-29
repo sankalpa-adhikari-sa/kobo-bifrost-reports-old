@@ -7,9 +7,11 @@ use formualizer::{XlsxRecalculateOptions, recalculate_xlsx_bytes};
 
 use super::dom::{Element, Node};
 use super::package::Package;
+use super::pictures::{Place, add_pictures};
 use super::refs::{Area, At, Block, CellRef, MAX_ROW, Plan, cell_name, col_name, translate};
 use super::styles::Styles;
 use crate::error::{Error, Result};
+use crate::photo::Photo;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum CellValue {
@@ -22,6 +24,8 @@ pub enum CellValue {
         serial: f64,
         with_time: bool,
     },
+    /// Shown over the cell, which stays empty.
+    Photos(Vec<Photo>),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -58,13 +62,24 @@ pub struct SheetFill {
     pub fixed: HashMap<(u32, u32), CellOut>,
     /// Make rows taller when their text needs it.
     pub grow_rows: bool,
+    /// The photos of its cells, by id.
+    pub photos: HashMap<String, Vec<u8>>,
 }
+
+/// A row of a list is made this tall for a photo, in points, unless the template has it taller.
+const PHOTO_ROW: f64 = 75.0;
+const TALL_ENOUGH: f64 = 45.0;
+/// Pixels in a point.
+const PIXELS: f64 = 4.0 / 3.0;
 
 struct Writer<'a> {
     styles: &'a mut Styles,
     widths: Widths,
     grow: bool,
     default_height: f64,
+    /// Heights of the template's rows, where they are set.
+    heights: HashMap<u32, f64>,
+    places: Vec<Place>,
 }
 
 /// Fills one sheet. Call it once per sheet, on a template not filled before.
@@ -100,7 +115,9 @@ pub fn fill_sheet(package: &mut Package, fill: &SheetFill) -> Result<()> {
         doc.root.child("sheetFormatPr").and_then(|f| f.attr("defaultRowHeight")?.parse().ok()).unwrap_or(15.0);
     let widths = Widths::read(&doc.root);
     let merges = read_merges(&doc.root);
-    let mut writer = Writer { styles: &mut styles, widths, grow: fill.grow_rows, default_height };
+    let heights = rows.iter().filter_map(|(r, e)| Some((*r, e.attr("ht")?.parse().ok()?))).collect();
+    let mut writer =
+        Writer { styles: &mut styles, widths, grow: fill.grow_rows, default_height, heights, places: Vec::new() };
     let mut out: Vec<Element> = Vec::with_capacity(rows.len());
     let sheet_data = doc.root.child("sheetData").cloned().unwrap_or_else(|| doc.root.sibling("sheetData"));
     let blank_row = |r: u32| sheet_data.sibling("row").with_attr("r", r.to_string());
@@ -164,12 +181,14 @@ pub fn fill_sheet(package: &mut Package, fill: &SheetFill) -> Result<()> {
     if let Some(plan) = &plan {
         move_sheet_parts(root, plan, &fill.sheet);
     }
+    let places = writer.places;
     package.set(&entry.path, doc.to_bytes());
     styles.save(package);
     if let Some(plan) = &plan {
         move_related_parts(package, &entry.path, plan, &fill.sheet)?;
     }
-    Ok(())
+    // After the template's own pictures found their new rows.
+    add_pictures(package, &entry.path, &places, &fill.photos)
 }
 
 fn cells_of(cells: &HashMap<(u32, u32), CellOut>, row: u32) -> HashMap<u32, CellOut> {
@@ -269,6 +288,7 @@ impl Writer<'_> {
             cells.insert(at.col, cell);
         }
         let mut lines: f64 = 0.0;
+        let mut pictures: Vec<(u32, &Vec<Photo>)> = Vec::new();
         for (&col, value) in values.into_iter().flatten() {
             let style = cells
                 .get(&col)
@@ -283,6 +303,9 @@ impl Writer<'_> {
             let style = self.write(cell, value, style);
             if style != 0 {
                 cell.set_attr("s", style.to_string());
+            }
+            if let CellValue::Photos(photos) = &value.value {
+                pictures.push((col, photos));
             }
             if let (true, CellValue::Text(text)) = (self.grow, &value.value) {
                 // A merged cell is as wide as all its columns; one over several rows has room already.
@@ -300,8 +323,36 @@ impl Writer<'_> {
                 row.set_attr("customHeight", "1");
             }
         }
+        self.place(&mut row, from, to, pictures, merges);
         row.children = cells.into_values().map(Node::Element).collect();
         row
+    }
+
+    /// Makes room for the photos of a row and notes where they go.
+    fn place(
+        &mut self,
+        row: &mut Element,
+        from: u32,
+        to: u32,
+        pictures: Vec<(u32, &Vec<Photo>)>,
+        merges: &[(CellRef, CellRef)],
+    ) {
+        let merge = |col: u32| merges.iter().find(|(a, _)| a.row == from && a.col == col);
+        // A box over several rows was made for a picture.
+        let flat = pictures.iter().any(|(col, _)| merge(*col).is_none_or(|(a, b)| a.row == b.row));
+        let mut height = row.attr("ht").and_then(|h| h.parse().ok()).unwrap_or(self.default_height);
+        if self.grow && flat && height < TALL_ENOUGH {
+            height = PHOTO_ROW;
+            row.set_attr("ht", format!("{height:.2}"));
+            row.set_attr("customHeight", "1");
+        }
+        for (col, photos) in pictures {
+            let (last_col, last_row) = merge(col).map_or((col, from), |(_, b)| (b.col, b.row));
+            let widths: Vec<f64> = (col..=last_col).map(|c| (self.widths.width(c) * 7.0 + 5.0).floor()).collect();
+            let below = (from + 1..=last_row).map(|r| self.heights.get(&r).copied().unwrap_or(self.default_height));
+            let heights: Vec<f64> = std::iter::once(height).chain(below).map(|h| h * PIXELS).collect();
+            self.places.push(Place { row: to, col, widths, heights, photos: photos.clone() });
+        }
     }
 
     /// Puts a value in a cleared cell and returns the style that shows it properly.
@@ -325,7 +376,7 @@ impl Writer<'_> {
             cell.children.push(Node::Element(v));
         };
         match &out.value {
-            CellValue::Empty => style,
+            CellValue::Empty | CellValue::Photos(_) => style,
             // Excel stops at 32,767 characters in a cell and calls the file damaged above it.
             CellValue::Text(s) => {
                 match s.char_indices().nth(32_767) {

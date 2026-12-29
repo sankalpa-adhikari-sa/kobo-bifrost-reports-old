@@ -8,4 +8,16 @@ columns: Array<string>,
 /**
  * Newest first.
  */
-rows: Array<Array<string>>, };
+rows: Array<Array<string>>, 
+/**
+ * The submission of each row.
+ */
+ids: number[], 
+/**
+ * Row and column of the answers that were corrected in the app.
+ */
+corrected: Array<[number, number]>, 
+/**
+ * Rows that are left out of every report.
+ */
+leftOut: Array<number>, };

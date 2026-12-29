@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex"
 import type { LucideIcon } from "lucide-react"
-import { Calendar, CalendarClock, CircleDot, Clock, Hash, Image, ListChecks, MapPin, Sigma, Type } from "lucide-react"
+import { Calendar, CalendarClock, CircleDot, Clock, Hash, Image, ListChecks, MapPin, Paperclip, Sigma, Type } from "lucide-react"
 
 import type { FieldKind } from "@/lib/bindings/FieldKind"
 import { kindNames } from "@/lib/questions"
@@ -16,7 +16,8 @@ export const kindIcons: Record<FieldKind, LucideIcon> = {
   dateTime: CalendarClock,
   time: Clock,
   location: MapPin,
-  media: Image,
+  photo: Image,
+  media: Paperclip,
 }
 
 export function KindIcon({ kind, size = 14 }: { kind: FieldKind; size?: number }) {

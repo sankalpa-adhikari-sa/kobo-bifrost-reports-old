@@ -2,6 +2,6 @@
 
 export type Progress = { 
 /**
- * Files are being written; before that, submissions are downloaded.
+ * Files are being written; before that, submissions and then photos are downloaded.
  */
-writing: boolean, formName: string, done: number, total: number, };
+writing: boolean, photos: boolean, formName: string, done: number, total: number, };

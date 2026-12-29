@@ -48,7 +48,7 @@ describe("filters", () => {
 })
 
 describe("the answers of a form", () => {
-  const field = (key: string, kind: Field["kind"], choices: string[] = []): Field => ({ key, name: key, labels: [key], kind, groups: [], repeat: null, choices: choices.map((c) => ({ name: c, labels: [c] })) })
+  const field = (key: string, kind: Field["kind"], choices: string[] = []): Field => ({ key, name: key, labels: [key], kind, groups: [], repeat: null, choices: choices.map((c) => ({ name: c, labels: [c] })), required: false, conditional: false })
 
   it("takes several choices apart, also with a comma in one", () => {
     expect(picked("Seed, Rice, wheat", ["Seed", "Rice, wheat", "Wheat"])).toEqual(["Seed", "Rice, wheat"])
@@ -57,7 +57,7 @@ describe("the answers of a form", () => {
 
   it("offers what has a few different answers", () => {
     const many = Array.from({ length: 50 }, (_, i) => [`Name ${i}`, i % 2 ? "Seed, Tool" : "", "same"])
-    const found = answerFilters([field("name", "text"), field("needs", "selectMany", ["Seed", "Tool"]), field("ward", "text")], { columns: ["name", "needs", "ward"], rows: many }, 0)
+    const found = answerFilters([field("name", "text"), field("needs", "selectMany", ["Seed", "Tool"]), field("ward", "text")], { columns: ["name", "needs", "ward"], rows: many, ids: [], corrected: [], leftOut: [] }, 0)
     expect(found.map((f) => f.key)).toEqual(["needs"])
     expect(found[0]?.options.map((o) => [o.value, o.count])).toEqual([
       [NONE, 25],

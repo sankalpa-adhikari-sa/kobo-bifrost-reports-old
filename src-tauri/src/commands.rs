@@ -177,8 +177,54 @@ pub async fn preview_report(core: App<'_>, id: i64, design: Design, progress: Ch
 }
 
 #[tauri::command]
-pub async fn run_report(core: App<'_>, id: i64, saved: bool, progress: Channel<Progress>) -> Result<RunResult> {
-    core.run(id, saved, false, report_to(progress)).await
+pub async fn run_report(
+    core: App<'_>,
+    id: i64,
+    saved: bool,
+    checked: bool,
+    progress: Channel<Progress>,
+) -> Result<RunResult> {
+    core.run(id, if saved { Run::Saved { checked } } else { Run::Download }, report_to(progress)).await
+}
+
+#[tauri::command]
+pub async fn check_report(core: App<'_>, id: i64, progress: Channel<Progress>) -> Result<Checked> {
+    core.check(id, report_to(progress)).await
+}
+
+#[tauri::command]
+pub fn accept_findings(core: App, id: i64, marks: Vec<String>, on: bool) -> Result<()> {
+    core.accept(id, &marks, on)
+}
+
+#[tauri::command(async)]
+pub fn get_submission(core: App, uid: String, id: i64, language: usize) -> Result<Submission> {
+    core.submission(&uid, id, language)
+}
+
+#[tauri::command(async)]
+pub fn correct_answer(core: App, uid: String, id: i64, key: String, value: Option<String>) -> Result<()> {
+    core.correct_answer(&uid, id, &key, value.as_deref())
+}
+
+#[tauri::command]
+pub fn leave_out(core: App, uid: String, id: i64, on: bool) -> Result<()> {
+    core.leave_out(&uid, id, on)
+}
+
+#[tauri::command(async)]
+pub fn save_backup(core: App, path: String) -> Result<BackupInfo> {
+    core.save_backup(Path::new(&path))
+}
+
+#[tauri::command(async)]
+pub fn open_backup(core: App, path: String) -> Result<BackupInfo> {
+    core.open_backup(Path::new(&path))
+}
+
+#[tauri::command(async)]
+pub fn restore_backup(core: App, path: String) -> Result<BackupInfo> {
+    core.restore_backup(Path::new(&path))
 }
 
 #[tauri::command]

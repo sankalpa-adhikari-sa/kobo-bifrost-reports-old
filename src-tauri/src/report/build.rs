@@ -1,20 +1,22 @@
 //! Makes the finished files from a template, a design and submissions.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{NaiveDate, NaiveTime};
 use serde::Serialize;
 use serde_json::Value;
 use ts_rs::TS;
 
+use super::check::written_in;
 use super::model::{Auto, CellContent, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Split};
 use super::values::{self, Record, Written, compare, plain_number, split_link, write_answer, write_date};
 use crate::bs_date::to_ascii_digits;
 use crate::error::{Error, Result};
 use crate::kobo::form::{Field, FieldKind, FormSchema};
+use crate::photo::Photo;
 use crate::xlsx::refs::CellRef;
-use crate::xlsx::{Block, CellOut, GroupRows, Package, SheetFill, fill_sheet, recalculate};
+use crate::xlsx::{Block, CellOut, CellValue, GroupRows, Package, SheetFill, fill_sheet, recalculate};
 
 pub struct Source<'a> {
     pub template: &'a [u8],
@@ -26,6 +28,8 @@ pub struct Source<'a> {
     /// The other forms of `design.links`, in the same order.
     pub linked: &'a [(FormSchema, Vec<Value>)],
     pub today: NaiveDate,
+    /// Finds a photo that was downloaded before.
+    pub photos: &'a dyn Fn(&Photo) -> Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +49,8 @@ pub struct Outcome {
     /// Submissions that matched, over all files.
     pub used: usize,
     pub total: usize,
+    /// Photos that are not on this computer; the file has their names instead.
+    pub missing_photos: usize,
     pub warnings: Vec<String>,
 }
 
@@ -54,7 +60,7 @@ const LETTERS: [&str; 33] = [
     "भ", "म", "य", "र", "ल", "व", "श", "ष", "स", "ह",
 ];
 
-struct Context<'a> {
+pub(super) struct Context<'a> {
     source: &'a Source<'a>,
     fields: HashMap<String, &'a Field>,
 }
@@ -73,11 +79,7 @@ struct Scope<'a> {
 /// Makes the files one after another. `each` gets every finished file and how many there will be,
 /// and says whether to go on.
 pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>) -> Result<Outcome> {
-    let mut fields: HashMap<String, &Field> = source.schema.fields.iter().map(|f| (f.key.clone(), f)).collect();
-    for (link, (schema, _)) in source.design.links.iter().zip(source.linked) {
-        fields.extend(schema.fields.iter().map(|f| (format!("{}:{}", link.id, f.key), f)));
-    }
-    let ctx = Context { source, fields };
+    let ctx = Context::new(source);
     let records = ctx.records();
     let mut outcome = Outcome { total: records.len(), ..Default::default() };
 
@@ -88,32 +90,12 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
         }
     }
 
-    // A submission is used when at least one sheet wants it.
-    let lists: Vec<Option<&ListDesign>> = source.design.sheets.iter().map(|s| s.list.as_ref()).collect();
-    let wanted: Vec<&Record> = records
-        .iter()
-        .filter(|r| lists.is_empty() || lists.iter().any(|l| l.is_none_or(|l| ctx.passes(r, &l.filters))))
-        .collect();
+    let wanted = ctx.wanted(&records);
     outcome.used = wanted.len();
     if wanted.is_empty() {
         return Ok(outcome);
     }
-
-    let parts: Vec<Vec<&Record>> = match &source.design.split {
-        Split::OneFile => vec![wanted],
-        Split::PerSubmission => wanted.into_iter().map(|r| vec![r]).collect(),
-        Split::PerValue { key } => {
-            let mut parts: Vec<(Option<String>, Vec<&Record>)> = Vec::new();
-            for r in wanted {
-                let value = r.text(key);
-                match parts.iter_mut().find(|(v, _)| *v == value) {
-                    Some((_, list)) => list.push(r),
-                    None => parts.push((value, vec![r])),
-                }
-            }
-            parts.into_iter().map(|(_, list)| list).collect()
-        }
-    };
+    let parts = ctx.files(wanted);
 
     let template = Package::open(source.template)?;
     let extension = if template.has_macros() { "xlsm" } else { "xlsx" };
@@ -122,7 +104,8 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
         let mut package = template.clone();
         package.make_plain_workbook()?;
         for sheet in &source.design.sheets {
-            if let Some(fill) = ctx.sheet(sheet, part)? {
+            if let Some(mut fill) = ctx.sheet(sheet, part)? {
+                outcome.missing_photos += load_photos(&mut fill, source.photos);
                 fill_sheet(&mut package, &fill)?;
             }
         }
@@ -138,9 +121,132 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
     Ok(outcome)
 }
 
+/// How many submissions the report uses.
+pub fn used(source: &Source) -> usize {
+    let ctx = Context::new(source);
+    ctx.wanted(&ctx.records()).len()
+}
+
+/// The photos the files will show, each once: all of them, or those of the first file.
+pub fn photos_in(source: &Source, first_file: bool) -> Result<Vec<Photo>> {
+    let mut out: Vec<Photo> = Vec::new();
+    if !source.design.has_photos() {
+        return Ok(out);
+    }
+    let ctx = Context::new(source);
+    let records = ctx.records();
+    let mut seen = HashSet::new();
+    let files = ctx.files(ctx.wanted(&records));
+    for part in files.iter().take(if first_file { 1 } else { usize::MAX }) {
+        for sheet in source.design.sheets.iter().filter(|s| s.cells.values().any(CellContent::shows_photo)) {
+            let Some(mut fill) = ctx.sheet(sheet, part)? else { continue };
+            let mut found: Vec<(u32, Photo)> = Vec::new();
+            each_cell(&mut fill, |row, cell| {
+                if let CellValue::Photos(photos) = &cell.value {
+                    found.extend(photos.iter().map(|p| (row, p.clone())));
+                }
+            });
+            found.sort_by_key(|(row, _)| *row);
+            out.extend(found.into_iter().map(|(_, p)| p).filter(|p| seen.insert(p.id.clone())));
+        }
+    }
+    Ok(out)
+}
+
+/// Every value to write, with a number that puts them in the order they will have in the sheet.
+fn each_cell(fill: &mut SheetFill, mut f: impl FnMut(u32, &mut CellOut)) {
+    let mut row = 0;
+    for ((r, _), cell) in &mut fill.fixed {
+        f(if fill.block.is_some_and(|b| *r > b.end()) { u32::MAX } else { *r }, cell);
+        row = row.max(*r);
+    }
+    for group in &mut fill.groups {
+        group.cells.values_mut().for_each(|cell| f(row, cell));
+        for entry in &mut group.entries {
+            row += 1;
+            entry.values_mut().for_each(|cell| f(row, cell));
+        }
+    }
+}
+
+/// Gives the photos of a sheet along; where one is not there its file name is written. Returns
+/// how many were not.
+fn load_photos(fill: &mut SheetFill, find: &dyn Fn(&Photo) -> Option<Vec<u8>>) -> usize {
+    let mut found: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut missing = 0;
+    each_cell(fill, |_, cell| {
+        let CellValue::Photos(photos) = &mut cell.value else { return };
+        let names: Vec<String> = photos.iter().map(|p| p.name.clone()).collect();
+        photos.retain(|p| {
+            if found.contains_key(&p.id) {
+                return true;
+            }
+            let bytes = find(p);
+            let there = bytes.is_some();
+            found.extend(bytes.map(|b| (p.id.clone(), b)));
+            there
+        });
+        missing += names.len() - photos.len();
+        if photos.is_empty() {
+            *cell = CellOut::text(names.join(", "));
+        }
+    });
+    fill.photos = found;
+    missing
+}
+
 impl<'a> Context<'a> {
+    pub(super) fn new(source: &'a Source<'a>) -> Self {
+        let mut fields: HashMap<String, &Field> = source.schema.fields.iter().map(|f| (f.key.clone(), f)).collect();
+        for (link, (schema, _)) in source.design.links.iter().zip(source.linked) {
+            fields.extend(schema.fields.iter().map(|f| (format!("{}:{}", link.id, f.key), f)));
+        }
+        Context { source, fields }
+    }
+
+    /// The submissions that at least one sheet wants.
+    pub(super) fn wanted<'r>(&self, records: &'r [Record]) -> Vec<&'r Record> {
+        let lists: Vec<Option<&ListDesign>> = self.source.design.sheets.iter().map(|s| s.list.as_ref()).collect();
+        records
+            .iter()
+            .filter(|r| lists.is_empty() || lists.iter().any(|l| l.is_none_or(|l| self.passes(r, &l.filters))))
+            .collect()
+    }
+
+    /// What the report writes: every question with the ways it is written.
+    pub(super) fn written(&self) -> Vec<(&'a str, Vec<&'a Format>)> {
+        let design = self.source.design;
+        let mut cells: Vec<(CellRef, &CellContent)> = design
+            .sheets
+            .iter()
+            .flat_map(|s| &s.cells)
+            .filter_map(|(address, content)| Some((CellRef::parse(address)?, content)))
+            .collect();
+        cells.sort_by_key(|(at, _)| (at.row, at.col));
+        written_in(cells.into_iter().flat_map(|(_, c)| &c.parts).chain(&design.file_name))
+    }
+
+    /// Which submissions go into which file.
+    fn files<'r>(&self, wanted: Vec<&'r Record>) -> Vec<Vec<&'r Record>> {
+        match &self.source.design.split {
+            Split::OneFile => vec![wanted],
+            Split::PerSubmission => wanted.into_iter().map(|r| vec![r]).collect(),
+            Split::PerValue { key } => {
+                let mut parts: Vec<(Option<String>, Vec<&Record>)> = Vec::new();
+                for r in wanted {
+                    let value = r.text(key);
+                    match parts.iter_mut().find(|(v, _)| *v == value) {
+                        Some((_, list)) => list.push(r),
+                        None => parts.push((value, vec![r])),
+                    }
+                }
+                parts.into_iter().map(|(_, list)| list).collect()
+            }
+        }
+    }
+
     /// Submissions, oldest first, with the answers of linked forms added.
-    fn records(&self) -> Vec<Record> {
+    pub(super) fn records(&self) -> Vec<Record> {
         let mut records = values::records(self.source.schema, self.source.submissions);
         records.sort_by(|a, b| a.submitted.cmp(&b.submitted));
         for (link, (schema, rows)) in self.source.design.links.iter().zip(self.source.linked) {
@@ -368,7 +474,11 @@ impl<'a> Context<'a> {
                             (Some(_), [entry]) => write(entry),
                             // Two members of the same age are two answers.
                             (Some(_), [_, ..]) => {
-                                let texts = entries.iter().map(|r| write(r).into_text(format.digits));
+                                let written: Vec<Written> = entries.iter().map(write).collect();
+                                if let Some(photos) = all_photos(&written) {
+                                    return (photos, format.digits);
+                                }
+                                let texts = written.into_iter().map(|w| w.into_text(format.digits));
                                 let texts: Vec<String> = texts.filter(|t| !t.is_empty()).collect();
                                 Written::Text(texts.join(format.separator.as_deref().unwrap_or(", ")))
                             }
@@ -441,9 +551,13 @@ impl<'a> Context<'a> {
                 if numbers.is_empty() { nothing() } else { Written::Number(numbers.iter().sum()) }
             }
             Pick::All => {
+                let written: Vec<Written> = answered().map(&write).collect();
+                if let Some(photos) = all_photos(&written) {
+                    return photos;
+                }
                 let mut texts: Vec<String> = Vec::new();
-                for r in answered() {
-                    let text = write(r).into_text(format.digits);
+                for w in written {
+                    let text = w.into_text(format.digits);
                     if !text.is_empty() && !texts.contains(&text) {
                         texts.push(text);
                     }
@@ -477,6 +591,16 @@ impl<'a> Scope<'a> {
     fn about(records: &'a [&'a Record]) -> Self {
         Scope { one: None, many: records, row_number: 1, number_in_group: 1, group: 0 }
     }
+}
+
+/// The photos of several answers, to stand next to each other in one cell.
+fn all_photos(written: &[Written]) -> Option<Written> {
+    let photos: Vec<Photo> = written
+        .iter()
+        .filter_map(|w| if let Written::Photos(p) = w { Some(p.clone()) } else { None })
+        .flatten()
+        .collect();
+    (!photos.is_empty()).then_some(Written::Photos(photos))
 }
 
 /// The entries of a repeating group, each with the answers of its submission around it.

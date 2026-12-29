@@ -1,6 +1,7 @@
 import { createHashHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
 
 import { AppShell, RouteProblem } from "@/components/app-shell"
+import { CheckPage } from "@/pages/check"
 import { Designer } from "@/pages/design/designer"
 import { FilesPage } from "@/pages/files"
 import { FormPage } from "@/pages/form"
@@ -18,6 +19,7 @@ const routes = root.addChildren([
   createRoute({ ...at("/"), component: ReportsPage }),
   createRoute({ ...at("/new"), component: NewReportPage, validateSearch: (s): { form?: string } => (typeof s.form === "string" ? { form: s.form } : {}) }),
   createRoute({ ...at("/reports/$id"), ...withId, component: ReportPage }),
+  createRoute({ ...at("/reports/$id/check"), ...withId, component: CheckPage }),
   createRoute({ ...at("/reports/$id/design"), ...withId, component: Designer }),
   createRoute({ ...at("/forms"), component: FormsPage }),
   createRoute({ ...at("/forms/$uid"), component: FormPage }),

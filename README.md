@@ -9,7 +9,7 @@ You give it your own Excel file once and show which answer goes into which cell.
 1. **Connect.** Choose your KoboToolbox server and paste your API token. The app has a button that opens the page where you find it.
 2. **Make a report.** Choose the form, then the Excel file you fill in by hand today.
 3. **Set it up.** The app fills in the columns it recognises. For the rest, drag a question onto a cell, or click a cell and then a question. **See the result** shows the finished file before you make it.
-4. **Create Excel file.** New files go to `Documents/Kobo Excel Builder`. A file that is already there is never replaced.
+4. **Create Excel file.** If some answers look odd, the app says so first. New files go to `Documents/Kobo Excel Builder`. A file that is already there is never replaced.
 
 What a report can also do:
 
@@ -21,18 +21,24 @@ What a report can also do:
 | One file for each person, ward or programme | **File** |
 | Answers from a second form about the same person | **File** |
 | ✓ and ✗ instead of Yes and No, Bikram Sambat dates, Nepali digits, or land in another unit | Click the cell |
+| Photos in the Excel file | Click the cell with the photo question, then **Write: The photo** |
+| To find missing answers, submissions sent twice, and unusual numbers or dates | **Check the answers** on the report's page |
+| To correct an answer, or leave a submission out | **Correct** in that check, or click a submission in **Forms** |
 | A new file every hour, day or week | The report's own page |
 | Automatic files also when the window is closed | **Settings** |
 | The same report for a colleague | **Share the setup** in the report's menu, then **Open a shared report** on their Reports page |
+| All reports on a new computer, or safe if this one breaks | **Save a backup** and **Open a backup** in **Settings** |
 
 Good to know:
 
-- The app only reads from KoboToolbox. It never changes anything there.
+- The app only reads from KoboToolbox. It never changes anything there. Your corrections are kept on this computer and count for every report made here.
+- The check only points things out. Automatic files are made without asking.
 - Your token is kept in the password store of your computer. If there is none, it is in a file that only your user account can read, and Settings says so.
-- Downloaded submissions stay on your computer, so you can also make files without internet. **Disconnect** in Settings removes them and the token.
+- Downloaded submissions stay on your computer, so you can also make files without internet. **Disconnect** in Settings removes them, the photos, your corrections and the token. Save a backup first if you want to keep the corrections.
 - Automatic files are made while the app is running. **Keep working when the window is closed** starts it with the computer and leaves it running, with an icon by the clock. If it was not running at the time, the file is made when it starts.
 - A shared report holds the setup and your Excel file as it is, with anything already written in it. It holds no submissions and no token.
-- For photos, the app writes the file name, not the picture.
+- A backup holds all reports with their Excel files, and your corrections, so it can hold answers about people. It holds no token, no photos and no other submissions.
+- Photos are made smaller to keep the Excel file small, and the place where they were taken is removed from them. When a photo has not arrived in KoboToolbox yet, its file name is written instead.
 - Excel files must be `.xlsx` or `.xlsm`. Open an old `.xls` file in Excel and save it as `.xlsx` first.
 
 ## Development

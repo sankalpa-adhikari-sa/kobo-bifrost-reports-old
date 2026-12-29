@@ -1,9 +1,11 @@
 //! What the app remembers, in one SQLite file: settings, forms and their submissions (so work
 //! goes on without internet), reports with their Excel templates, and the files made.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -12,7 +14,8 @@ use crate::report::model::Design;
 
 pub struct Db(Connection);
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE forms (
         uid TEXT PRIMARY KEY,
@@ -55,7 +58,47 @@ const MIGRATIONS: &[&str] = &["
         created_at TEXT NOT NULL
     );
     CREATE INDEX files_by_report ON files (report_id, id DESC);
-"];
+",
+    "
+    -- Answers corrected on this computer. Not tied to a submission's row, which every download
+    -- replaces. A key of '' says that the whole submission is left out.
+    CREATE TABLE corrections (
+        form_uid TEXT NOT NULL REFERENCES forms (uid) ON DELETE CASCADE,
+        submission INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        -- What KoboToolbox had at the time.
+        was TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (form_uid, submission, key)
+    ) WITHOUT ROWID;
+    -- Odd answers someone looked at and called fine (report/check.rs).
+    CREATE TABLE accepted (
+        form_uid TEXT NOT NULL REFERENCES forms (uid) ON DELETE CASCADE,
+        mark TEXT NOT NULL,
+        PRIMARY KEY (form_uid, mark)
+    ) WITHOUT ROWID;
+    CREATE TABLE photos (
+        id TEXT PRIMARY KEY,
+        form_uid TEXT NOT NULL REFERENCES forms (uid) ON DELETE CASCADE,
+        data BLOB NOT NULL
+    );
+",
+];
+
+/// The key of a correction that leaves its whole submission out.
+pub const LEFT_OUT: &str = "";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Correction {
+    pub submission: i64,
+    pub key: String,
+    /// As KoboToolbox would have it; empty for no answer.
+    pub value: String,
+    pub was: String,
+    pub created_at: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct FormRow {
@@ -170,7 +213,11 @@ impl Db {
                 params![f.uid, f.name, f.owner, f.submissions, f.last_submission, f.active],
             )?;
         }
-        tx.execute("DELETE FROM forms WHERE listed = 0 AND uid NOT IN (SELECT form_uid FROM reports)", [])?;
+        tx.execute(
+            "DELETE FROM forms WHERE listed = 0 AND uid NOT IN (SELECT form_uid FROM reports)
+             AND uid NOT IN (SELECT form_uid FROM corrections)",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -225,6 +272,18 @@ impl Db {
             for (i, row) in rows.iter().enumerate() {
                 insert.execute(params![form.uid, row["_id"].as_i64().unwrap_or(-(i as i64) - 1), row.to_string()])?;
             }
+            // Photos of submissions that were deleted there go here as well.
+            let ids: HashSet<&str> = rows
+                .iter()
+                .filter_map(|r| r["_attachments"].as_array())
+                .flatten()
+                .filter_map(|a| a["uid"].as_str())
+                .collect();
+            let mut kept = tx.prepare("SELECT id FROM photos WHERE form_uid = ?")?;
+            let kept = kept.query_map([&form.uid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+            for id in kept.iter().filter(|id| !ids.contains(id.as_str())) {
+                tx.execute("DELETE FROM photos WHERE id = ?", [id])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -236,12 +295,97 @@ impl Db {
         texts.iter().map(|t| Ok(serde_json::from_str(t)?)).collect()
     }
 
-    /// Forgets everything downloaded from KoboToolbox; reports stay.
+    // ---- corrections, checks and photos ----
+
+    pub fn corrections(&self, uid: &str) -> Result<Vec<Correction>> {
+        let mut q = self.0.prepare(
+            "SELECT submission, key, value, was, created_at FROM corrections WHERE form_uid = ? ORDER BY submission, key",
+        )?;
+        let row = |r: &rusqlite::Row| {
+            Ok(Correction {
+                submission: r.get(0)?,
+                key: r.get(1)?,
+                value: r.get(2)?,
+                was: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        };
+        Ok(q.query_map([uid], row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `replace`: over one that is there already.
+    pub fn add_correction(&self, uid: &str, c: &Correction, replace: bool) -> Result<bool> {
+        let sql = match replace {
+            true => "INSERT OR REPLACE INTO corrections VALUES (?, ?, ?, ?, ?, ?)",
+            false => "INSERT OR IGNORE INTO corrections VALUES (?, ?, ?, ?, ?, ?)",
+        };
+        Ok(self.0.execute(sql, params![uid, c.submission, c.key, c.value, c.was, c.created_at])? > 0)
+    }
+
+    pub fn remove_correction(&self, uid: &str, submission: i64, key: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM corrections WHERE form_uid = ? AND submission = ? AND key = ?",
+            params![uid, submission, key],
+        )?;
+        Ok(())
+    }
+
+    /// Forms with corrections or accepted findings, with their names.
+    pub fn forms_with_work(&self) -> Result<Vec<(String, String)>> {
+        let mut q = self.0.prepare(
+            "SELECT uid, name FROM forms WHERE uid IN
+             (SELECT form_uid FROM corrections UNION SELECT form_uid FROM accepted UNION SELECT form_uid FROM reports)",
+        )?;
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A form known only by name until it is downloaded, for what a backup says about it.
+    pub fn add_unseen_form(&self, uid: &str, name: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO forms (uid, name, owner, submissions, active, listed) VALUES (?, ?, '', 0, 1, 0)",
+            [uid, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn accepted(&self, uid: &str) -> Result<HashSet<String>> {
+        let mut q = self.0.prepare("SELECT mark FROM accepted WHERE form_uid = ?")?;
+        Ok(q.query_map([uid], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_accepted(&self, uid: &str, mark: &str, on: bool) -> Result<()> {
+        match on {
+            true => self.0.execute("INSERT OR IGNORE INTO accepted VALUES (?, ?)", [uid, mark])?,
+            false => self.0.execute("DELETE FROM accepted WHERE form_uid = ? AND mark = ?", [uid, mark])?,
+        };
+        Ok(())
+    }
+
+    pub fn photo(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.0.query_row("SELECT data FROM photos WHERE id = ?", [id], |r| r.get(0)).optional()?)
+    }
+
+    pub fn has_photo(&self, id: &str) -> Result<bool> {
+        Ok(self.0.query_row("SELECT 1 FROM photos WHERE id = ?", [id], |_| Ok(())).optional()?.is_some())
+    }
+
+    pub fn save_photo(&self, id: &str, form_uid: &str, data: &[u8]) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO photos VALUES (?, ?, ?)", params![id, form_uid, data])?;
+        Ok(())
+    }
+
+    /// Forgets everything downloaded from KoboToolbox, and the corrections of it; reports stay.
     pub fn forget_answers(&mut self) -> Result<()> {
         let tx = self.0.transaction()?;
-        tx.execute("DELETE FROM submissions", [])?;
+        for table in ["submissions", "photos", "corrections", "accepted"] {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
         tx.execute("UPDATE forms SET synced_at = NULL", [])?;
         tx.commit()?;
+        // Gives the room back, which photos can take a lot of. Only that, so it may fail.
+        if let Err(e) = self.0.execute_batch("VACUUM") {
+            log::warn!("the saved data was not made smaller: {e}");
+        }
         // Pages still in the log would keep them readable.
         self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())

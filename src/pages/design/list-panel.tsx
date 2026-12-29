@@ -252,7 +252,7 @@ function opsFor(question: Question | undefined): { value: FilterOp; label: strin
       ? ["is", "isNot"]
       : date || kind === "number"
         ? ["is", "isNot", "atLeast", "atMost"]
-        : kind === "location" || kind === "media"
+        : kind === "location" || kind === "media" || kind === "photo"
           ? []
           : ["is", "isNot", "contains", "atLeast", "atMost"]
   const name = (op: FilterOp) => {

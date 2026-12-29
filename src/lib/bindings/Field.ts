@@ -14,4 +14,12 @@ groups: Array<Array<string | null>>,
 /**
  * The repeating group it belongs to, by path.
  */
-repeat: string | null, choices: Array<Choice>, };
+repeat: string | null, choices: Array<Choice>, 
+/**
+ * The form insists on an answer.
+ */
+required: boolean, 
+/**
+ * Only asked when something else was answered in a certain way.
+ */
+conditional: boolean, };

@@ -1,10 +1,12 @@
 mod background;
+pub mod backup;
 pub mod bs_date;
 mod commands;
 pub mod core;
 pub mod db;
 pub mod error;
 pub mod kobo;
+pub mod photo;
 pub mod report;
 pub mod schedule;
 pub mod secrets;
@@ -21,7 +23,7 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use ts_rs::TS;
 
-use crate::core::{Core, FileInfo};
+use crate::core::{Core, FileInfo, Run};
 use crate::error::Error;
 
 /// Told to the page when a scheduled report had its turn.
@@ -98,6 +100,14 @@ pub fn run() {
             commands::open_shared,
             commands::add_shared,
             commands::delete_report,
+            commands::check_report,
+            commands::accept_findings,
+            commands::get_submission,
+            commands::correct_answer,
+            commands::leave_out,
+            commands::save_backup,
+            commands::open_backup,
+            commands::restore_backup,
             commands::suggest_sheet,
             commands::suggest_format,
             commands::preview_report,
@@ -130,7 +140,7 @@ async fn keep_schedule(app: AppHandle, core: Arc<Core>) {
             if retry.get(&report.id).is_some_and(|t| *t > Instant::now()) {
                 continue;
             }
-            let (files, problem) = match core.run(report.id, false, true, |_| {}).await {
+            let (files, problem) = match core.run(report.id, Run::Automatic, |_| {}).await {
                 Ok(result) => (result.files, None),
                 Err(Error::Offline(why)) => {
                     log::info!("{}: {why}", report.name);

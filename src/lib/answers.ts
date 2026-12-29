@@ -22,7 +22,7 @@ export function answerFilters(fields: readonly Field[], answers: Answers, langua
   const byKey = new Map(fields.map((f) => [f.key, f]))
   return answers.columns.flatMap((key, i) => {
     const field = byKey.get(key)
-    if (field?.kind === "media" || field?.kind === "location") return []
+    if (field?.kind === "media" || field?.kind === "photo" || field?.kind === "location") return []
     const labels = field?.kind === "selectMany" ? field.choices.map((c) => labelIn(c.labels, language, c.name)) : null
     const value = (row: string[]) => {
       const answer = row[i]

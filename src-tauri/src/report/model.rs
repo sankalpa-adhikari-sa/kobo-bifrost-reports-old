@@ -124,6 +124,13 @@ pub struct CellContent {
     pub parts: Vec<Part>,
 }
 
+impl CellContent {
+    /// A photo needs the cell for itself; next to text only its file name can be written.
+    pub fn shows_photo(&self) -> bool {
+        matches!(self.parts.as_slice(), [Part::Field { format, .. }] if format.photo)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 #[ts(export)]
@@ -182,6 +189,8 @@ pub struct Format {
     pub pick: Pick,
     pub decimals: Option<u8>,
     pub area: Option<AreaUnits>,
+    /// For photos: put the photo itself in the cell instead of its file name.
+    pub photo: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -261,6 +270,11 @@ pub enum AreaUnit {
 }
 
 impl Design {
+    /// Whether any cell shows a photo, so nothing is downloaded for the others.
+    pub fn has_photos(&self) -> bool {
+        self.sheets.iter().flat_map(|s| s.cells.values()).any(|c| c.shows_photo())
+    }
+
     /// Every field the design uses, so what a form no longer has can be pointed out.
     pub fn used_keys(&self) -> Vec<&str> {
         let mut keys = Vec::new();

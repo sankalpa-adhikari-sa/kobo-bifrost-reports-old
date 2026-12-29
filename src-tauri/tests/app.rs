@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kobo_excel_builder_lib::core::{Core, TemplateSource};
+use kobo_excel_builder_lib::core::{Core, Run, TemplateSource};
 use kobo_excel_builder_lib::db::Db;
 use kobo_excel_builder_lib::error::Error;
-use kobo_excel_builder_lib::report::model::{Link, Part, Split};
+use kobo_excel_builder_lib::report::model::{CellContent, Format, Link, Part, Split};
 use kobo_excel_builder_lib::schedule::{Every, Schedule};
 use kobo_excel_builder_lib::secrets::Secrets;
 use serde_json::{Value, json};
@@ -24,10 +24,20 @@ struct Server {
     down: AtomicBool,
     busy_once: AtomicBool,
     pages: AtomicUsize,
+    photos: AtomicUsize,
 }
 
 impl Server {
-    fn answer(&self, host: &str, target: &str, authorized: bool) -> (u16, String) {
+    fn answer(&self, host: &str, target: &str, authorized: bool) -> (u16, Vec<u8>) {
+        if target.starts_with("/api/v2/photo/") && authorized {
+            self.photos.fetch_add(1, Ordering::SeqCst);
+            return if target.ends_with("lost.jpg") { (404, vec![]) } else { (200, photo()) };
+        }
+        let (status, text) = self.text(host, target, authorized);
+        (status, text.into_bytes())
+    }
+
+    fn text(&self, host: &str, target: &str, authorized: bool) -> (u16, String) {
         let url = url::Url::parse(&format!("http://{host}{target}")).unwrap();
         let query = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
         if !authorized {
@@ -45,6 +55,7 @@ impl Server {
                     {"type": "text", "name": "name", "label": ["आवेदकको नाम"]},
                     {"type": "text", "name": "address", "label": ["ठेगाना"]},
                     {"type": "integer", "name": "budget", "label": ["बजेट"]},
+                    {"type": "image", "name": "photo", "label": ["फोटो"]},
                     {"type": "select_one_from_file", "file": "marks.csv", "name": "mark", "label": ["कैफियत"]},
                 ],
             },
@@ -101,7 +112,7 @@ async fn start() -> (Arc<Server>, String) {
                 let (status, body) = server.answer(&host, target, authorized);
                 let head =
                     format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
-                let _ = socket.write_all((head + &body).as_bytes()).await;
+                let _ = socket.write_all(&[head.as_bytes(), &body].concat()).await;
             });
         }
     });
@@ -111,6 +122,25 @@ async fn start() -> (Arc<Server>, String) {
 fn row(i: usize) -> Value {
     json!({"_id": i, "_submission_time": format!("2026-12-{i:02}T00:00:00"), "name": format!("व्यक्ति {i}"),
         "address": "बाँके", "budget": (i * 100).to_string(), "mark": "good", "_attachments": [{"download_url": i}]})
+}
+
+fn photo() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let picture = image::RgbImage::from_fn(800, 600, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
+    picture.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
+fn with_photo(mut row: Value, address: &str, name: &str) -> Value {
+    row["photo"] = json!(name);
+    row["_attachments"] = json!([{"uid": format!("att{}", row["_id"]), "question_xpath": "photo", "mimetype": "image/jpeg",
+        "media_file_basename": name, "is_deleted": false, "download_url": format!("{address}/api/v2/photo/{name}"),
+        "download_large_url": format!("{address}/api/v2/photo/large-{name}")}]);
+    row
+}
+
+fn field(key: &str, format: Format) -> CellContent {
+    CellContent { parts: vec![Part::Field { key: key.into(), format }] }
 }
 
 fn app(dir: &std::path::Path) -> Core {
@@ -152,25 +182,25 @@ async fn from_a_token_to_a_file() {
     let preview = app.preview(id, report.design.clone(), |_| {}).await.unwrap();
     assert_eq!(preview.sheets[0].text(8, 2), "व्यक्ति 2");
 
-    let made = app.run(id, false, false, |_| {}).await.unwrap();
+    let made = app.run(id, Run::Download, |_| {}).await.unwrap();
     assert_eq!((made.files.len(), made.outcome.used), (1, 3));
     assert!(std::path::Path::new(&made.files[0].folder).join(&made.files[0].name).exists());
-    let again = app.run(id, false, false, |_| {}).await.unwrap();
+    let again = app.run(id, Run::Download, |_| {}).await.unwrap();
     assert!(again.files[0].name.ends_with("(2).xlsx"), "{}", again.files[0].name);
 
     // By itself: nothing new, then something new.
     app.set_schedule(id, &Schedule { every: Every::Day, time: "00:00".into(), only_new: true, weekday: 0 }).unwrap();
     assert!(app.due(chrono::Local::now()).unwrap().is_empty());
     assert_eq!(app.due(chrono::Local::now() + chrono::TimeDelta::days(1)).unwrap().len(), 1);
-    assert!(app.run(id, false, true, |_| {}).await.unwrap().files.is_empty());
+    assert!(app.run(id, Run::Automatic, |_| {}).await.unwrap().files.is_empty());
     server.rows.lock().unwrap()[0]["budget"] = json!("5");
-    let new = app.run(id, false, true, |_| {}).await.unwrap();
+    let new = app.run(id, Run::Automatic, |_| {}).await.unwrap();
     assert!(new.files[0].automatic);
 
     // Without internet the saved answers still work.
     server.down.store(true, Ordering::SeqCst);
-    assert!(matches!(app.run(id, false, false, |_| {}).await, Err(Error::Offline(_))));
-    assert_eq!(app.run(id, true, false, |_| {}).await.unwrap().outcome.used, 3);
+    assert!(matches!(app.run(id, Run::Download, |_| {}).await, Err(Error::Offline(_))));
+    assert_eq!(app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap().outcome.used, 3);
     assert_eq!(app.files(Some(id)).unwrap().len(), 4);
 
     app.disconnect().await.unwrap();
@@ -205,7 +235,7 @@ async fn a_colleague_gets_the_same_report() {
     let (before, after) = (me.report(id).unwrap(), colleague.report(new).unwrap());
     assert_eq!(serde_json::to_value(&after.design).unwrap(), serde_json::to_value(&before.design).unwrap());
     assert_eq!(after.info.schedule.every, Every::Never, "each person chooses that");
-    assert_eq!(colleague.run(new, true, false, |_| {}).await.unwrap().outcome.used, 3);
+    assert_eq!(colleague.run(new, Run::Saved { checked: true }, |_| {}).await.unwrap().outcome.used, 3);
 
     assert!(me.open_shared(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office.xlsx").as_ref()).await.is_err());
     assert!(!me.background() && me.first_start_of("1").unwrap() && !me.first_start_of("1").unwrap());
@@ -225,7 +255,7 @@ async fn many_files_can_be_stopped() {
     let (seen, core) = (Arc::new(Mutex::new(vec![])), app.clone());
     let seen_too = seen.clone();
     let made = app
-        .run(id, true, false, move |p| {
+        .run(id, Run::Saved { checked: true }, move |p| {
             assert!(p.writing);
             seen_too.lock().unwrap().push((p.done, p.total));
             if p.done == 2 {
@@ -237,7 +267,7 @@ async fn many_files_can_be_stopped() {
     assert_eq!(*seen.lock().unwrap(), [(0, 0), (1, 3), (2, 3)]);
     assert_eq!((made.files.len(), app.files(Some(id)).unwrap().len()), (2, 2), "what was made stays");
     assert_eq!(made.outcome.warnings, ["You stopped it. 2 of 3 files were made."]);
-    let rest = app.run(id, true, false, |_| {}).await.unwrap();
+    let rest = app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap();
     assert_eq!((rest.files.len(), rest.outcome.warnings.len()), (3, 0));
 }
 
@@ -262,4 +292,144 @@ async fn answers_of_another_form() {
     let copy = app.duplicate_report(id).unwrap();
     let preview = app.preview(copy, app.report(copy).unwrap().design, |_| {}).await.unwrap();
     assert_eq!(preview.sheets[0].text(9, 3), "300");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn photos_are_fetched_once() {
+    let (server, address) = start().await;
+    let rows = vec![
+        with_photo(row(1), &address, "a.jpg"),
+        with_photo(row(2), &address, "lost.jpg"),
+        // The server calls itself by another name than people do.
+        with_photo(row(3), &address.replace("127.0.0.1", "10.0.0.7"), "c.jpg"),
+    ];
+    *server.rows.lock().unwrap() = rows;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    app.connect(&address, TOKEN).await.unwrap();
+    let id = app.create_report("x", "aForm1", &template(), |_| {}).await.unwrap();
+    app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap();
+    assert_eq!(server.photos.load(Ordering::SeqCst), 0, "nothing is downloaded that is not shown");
+
+    let mut design = app.report(id).unwrap().design;
+    design.sheets[0].cells.insert("I7".into(), field("photo", Format { photo: true, ..Default::default() }));
+    app.save_design(id, &design).unwrap();
+    let preview = app.preview(id, design, |_| {}).await.unwrap();
+    let pictures = &preview.sheets[0].pictures;
+    // The template's own picture is there too.
+    let shown: Vec<_> = pictures.iter().map(|p| (p.row, p.col)).filter(|p| p.1 == 9).collect();
+    assert_eq!(shown, [(7, 9), (9, 9)]);
+    assert_eq!(preview.sheets[0].text(8, 9), "lost.jpg", "its name where the photo is not");
+    assert_eq!(preview.outcome.warnings, ["1 photo is not on this computer, so its file name is written instead."]);
+    assert_eq!(server.photos.load(Ordering::SeqCst), 3);
+
+    let made = app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap();
+    assert_eq!(made.outcome.missing_photos, 1);
+    assert_eq!(server.photos.load(Ordering::SeqCst), 4, "only the lost one is asked for again");
+    server.down.store(true, Ordering::SeqCst);
+    let offline = app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap();
+    assert_eq!(offline.outcome.missing_photos, 1);
+    server.down.store(false, Ordering::SeqCst);
+
+    // Deleted in KoboToolbox: gone here too.
+    server.rows.lock().unwrap().remove(0);
+    app.form("aForm1", true, |_| {}).await.unwrap();
+    app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap();
+    assert_eq!(server.photos.load(Ordering::SeqCst), 5);
+    app.disconnect().await.unwrap();
+    let size = std::fs::metadata(dir.path().join("data.db")).unwrap().len();
+    assert!(size < 200_000, "{size}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn corrections_stay_after_a_download() {
+    let (server, address) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    app.connect(&address, TOKEN).await.unwrap();
+    let id = app.create_report("x", "aForm1", &template(), |_| {}).await.unwrap();
+    let design = app.report(id).unwrap().design;
+    let set = |i, key, value| app.correct_answer("aForm1", i, key, value);
+
+    set(2, "name", Some(" ठीक नाम ")).unwrap();
+    set(2, "budget", Some("१,५००")).unwrap();
+    assert!(set(2, "budget", Some("धेरै")).is_err());
+    assert!(set(2, "mark", Some("bad")).is_err());
+    assert!(set(2, "photo", Some("x.jpg")).is_err());
+    assert!(set(99, "name", Some("x")).is_err());
+    app.form("aForm1", true, |_| {}).await.unwrap();
+    let shown = app.preview(id, design.clone(), |_| {}).await.unwrap();
+    assert_eq!((shown.sheets[0].text(8, 2), shown.sheets[0].text(8, 5)), ("ठीक नाम", "1500"));
+    let one = app.submission("aForm1", 2, 0).unwrap();
+    assert_eq!((one.who.as_str(), one.left_out), ("ठीक नाम", false));
+    let name = one.answers.iter().find(|a| a.key == "name").unwrap();
+    assert_eq!((name.raw.as_str(), name.before.as_deref()), ("ठीक नाम", Some("व्यक्ति 2")));
+    let table = app.answers("aForm1", 0).unwrap();
+    assert_eq!((table.ids.as_slice(), table.corrected.len()), ([3, 2, 1].as_slice(), 2));
+    assert!(table.corrected.iter().all(|c| c.0 == 1));
+
+    // Written anew in KoboToolbox: worth a look, the correction stays until then.
+    server.rows.lock().unwrap()[1]["name"] = json!("अर्को");
+    app.form("aForm1", true, |_| {}).await.unwrap();
+    let found = app.check(id, |_| {}).await.unwrap().findings;
+    assert_eq!(found.len(), 1);
+    assert!(found[0].why.contains("अर्को") && found[0].answer == "ठीक नाम");
+    let stopped = app.run(id, Run::Download, |_| {}).await.unwrap();
+    assert_eq!((stopped.to_check, stopped.files.len()), (1, 0), "someone has to look first");
+    assert_eq!(app.run(id, Run::Automatic, |_| {}).await.unwrap().files.len(), 1, "nobody is there to ask");
+    assert_eq!(app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap().files.len(), 1);
+    app.accept(id, &[found[0].mark.clone()], true).unwrap();
+    assert_eq!(app.run(id, Run::Download, |_| {}).await.unwrap().files.len(), 1);
+    let checked = app.check(id, |_| {}).await.unwrap();
+    assert_eq!((checked.findings.len(), checked.accepted, checked.submissions), (0, 1, 3));
+    app.accept(id, &[found[0].mark.clone()], false).unwrap();
+    assert_eq!(app.check(id, |_| {}).await.unwrap().findings.len(), 1);
+
+    set(2, "name", None).unwrap();
+    assert_eq!(app.submission("aForm1", 2, 0).unwrap().who, "अर्को");
+    app.leave_out("aForm1", 1, true).unwrap();
+    assert_eq!(app.answers("aForm1", 0).unwrap().left_out, [2]);
+    assert_eq!(app.preview(id, design.clone(), |_| {}).await.unwrap().outcome.total, 2);
+    app.leave_out("aForm1", 1, false).unwrap();
+    assert_eq!(app.preview(id, design, |_| {}).await.unwrap().outcome.total, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_brings_everything_back() {
+    let (_server, address) = start().await;
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (before, after) = (app(old.path()), app(new.path()));
+    before.connect(&address, TOKEN).await.unwrap();
+    let id = before.create_report("नमुना", "aForm1", &template(), |_| {}).await.unwrap();
+    before.create_report("Other", "aForm1", &template(), |_| {}).await.unwrap();
+    let daily = Schedule { every: Every::Day, time: "00:00".into(), only_new: true, weekday: 0 };
+    before.set_schedule(id, &daily).unwrap();
+    before.correct_answer("aForm1", 2, "name", Some("ठीक नाम")).unwrap();
+    before.leave_out("aForm1", 1, true).unwrap();
+    let file = old.path().join("x.kobobackup");
+    let saved = before.save_backup(&file).unwrap();
+    assert_eq!((saved.reports.len(), saved.corrections), (2, 2));
+    assert!(!std::fs::read(&file).unwrap().windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()));
+    assert_eq!(before.restore_backup(&file).unwrap().reports.len(), 0, "it is all here");
+
+    // On a new computer, also before the forms were ever listed there.
+    after.connect(&address, TOKEN).await.unwrap();
+    assert_eq!(after.open_backup(&file).unwrap().reports.len(), 2);
+    assert!(after.reports().unwrap().is_empty(), "looking changes nothing");
+    let added = after.restore_backup(&file).unwrap();
+    assert_eq!((added.reports.len(), added.corrections), (2, 2));
+    after.refresh_forms().await.unwrap();
+    let mine = after.reports().unwrap().into_iter().find(|r| r.name == "नमुना").unwrap();
+    assert_eq!((mine.schedule.clone(), mine.form_name.as_str()), (daily, "नमुना फारम"));
+    assert!(after.due(chrono::Local::now()).unwrap().is_empty());
+    let design = after.report(mine.id).unwrap().design;
+    let shown = after.preview(mine.id, design.clone(), |_| {}).await.unwrap();
+    assert_eq!((shown.outcome.total, shown.sheets[0].text(7, 2)), (2, "ठीक नाम"));
+
+    // Changed since: both are kept, under two names.
+    after.save_design(mine.id, &kobo_excel_builder_lib::report::model::Design { language: 5, ..design }).unwrap();
+    after.correct_answer("aForm1", 2, "name", Some("नयाँ")).unwrap();
+    assert_eq!(after.restore_backup(&file).unwrap().reports, ["नमुना (backup)"]);
+    assert_eq!(after.submission("aForm1", 2, 0).unwrap().who, "नयाँ", "what is here wins");
+    assert!(after.restore_backup(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/office.xlsx").as_ref()).is_err());
 }

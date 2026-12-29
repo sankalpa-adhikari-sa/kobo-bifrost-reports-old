@@ -1,7 +1,8 @@
 // "Create Excel file", from anywhere: what is happening, then the files.
 import * as stylex from "@stylexjs/stylex"
 import { listen } from "@tauri-apps/api/event"
-import { FileSpreadsheet, FolderOpen } from "lucide-react"
+import { useNavigate } from "@tanstack/react-router"
+import { FileSpreadsheet, FolderOpen, ListChecks } from "lucide-react"
 import type { ReactNode } from "react"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
 
@@ -17,9 +18,11 @@ import { plural } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 type Report = { id: number; name: string }
-type State = { report: Report; saved?: boolean; progress?: Progress; result?: RunResult; error?: unknown }
+/** `saved`: from the answers downloaded last time. `checked`: the same, and someone saw what looks odd. */
+type How = "saved" | "checked"
+type State = { report: Report; how?: How; progress?: Progress; result?: RunResult; error?: unknown }
 
-const RunContext = createContext<(report: Report) => void>(() => {})
+const RunContext = createContext<(report: Report, how?: How) => void>(() => {})
 
 /** Starts making a report's files. */
 export const useRun = () => useContext(RunContext)
@@ -28,12 +31,12 @@ export function RunProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State | null>(null)
   const turn = useRef(0)
 
-  const start = useCallback((report: Report, saved = false) => {
+  const start = useCallback((report: Report, how?: How) => {
     const mine = ++turn.current
-    const update = (next: Omit<State, "report">) => mine === turn.current && setState({ report, saved, ...next })
+    const update = (next: Omit<State, "report" | "how">) => mine === turn.current && setState({ report, how, ...next })
     update({})
     api
-      .runReport(report.id, saved, (progress) => update({ progress }))
+      .runReport(report.id, { saved: !!how, checked: how === "checked" }, (progress) => update({ progress }))
       .then((result) => update({ result }))
       .catch((error: unknown) => update({ error }))
       .finally(refreshAfterRun)
@@ -59,7 +62,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
   return (
     <RunContext value={start}>
       {children}
-      <RunDialog state={state} running={running} onClose={() => setState(null)} onSaved={(r) => start(r, true)} onRetry={start} />
+      <RunDialog state={state} running={running} onClose={() => setState(null)} onStart={start} />
     </RunContext>
   )
 }
@@ -71,29 +74,31 @@ function RunDialog({
   state,
   running,
   onClose,
-  onSaved,
-  onRetry,
+  onStart,
 }: {
   state: State | null
   running: boolean
   onClose: () => void
-  onSaved: (report: Report) => void
-  onRetry: (report: Report) => void
+  onStart: (report: Report, how?: How) => void
 }) {
+  const navigate = useNavigate()
   // Kept while the dialog fades out.
   const last = useRef(state)
   if (state) last.current = state
   const shown = last.current
   if (!shown) return null
-  const { report, saved, progress, result, error } = shown
+  const { report, how, progress, result, error } = shown
   const files = result?.files ?? []
   const [first] = files
+  const toCheck = result?.toCheck ?? 0
 
   const title = running
     ? `Creating “${report.name}”`
     : error
       ? "The file was not created"
-      : files.length === 0
+      : toCheck > 0
+        ? "Some answers look odd"
+        : files.length === 0
         ? "There is nothing to write"
         : files.length === 1
           ? "Your Excel file is ready"
@@ -108,9 +113,23 @@ function RunDialog({
       footer={
         error ? (
           <>
-            {problemOf(error).kind === "offline" && <Button onClick={() => onSaved(report)}>Use saved answers</Button>}
-            <Button variant="primary" onClick={() => onRetry(report)}>
+            {problemOf(error).kind === "offline" && <Button onClick={() => onStart(report, "saved")}>Use saved answers</Button>}
+            <Button variant="primary" onClick={() => onStart(report, how)}>
               Try again
+            </Button>
+          </>
+        ) : toCheck > 0 ? (
+          <>
+            <Button onClick={() => onStart(report, "checked")}>Create anyway</Button>
+            <Button
+              variant="primary"
+              icon={ListChecks}
+              onClick={() => {
+                onClose()
+                void navigate({ to: "/reports/$id/check", params: { id: report.id } })
+              }}
+            >
+              Look at them
             </Button>
           </>
         ) : first ? (
@@ -125,18 +144,23 @@ function RunDialog({
             )}
           </>
         ) : running ? (
-          progress?.writing && progress.total > 1 && <StopButton key={report.id} />
+          (progress?.writing || progress?.photos) && progress.total > 1 && <StopButton key={report.id} />
         ) : (
           <Button onClick={onClose}>Close</Button>
         )
       }
     >
-      {running && <ProgressBar label={!progress && saved ? "Reading the saved answers…" : doing(progress)} value={share(progress)} />}
+      {running && <ProgressBar label={!progress && how ? "Reading the saved answers…" : doing(progress)} value={share(progress)} />}
       {!!error && <ProblemNotice error={error} />}
       {problemOf(error).kind === "offline" && (
         <p {...stylex.props(styles.text)}>You can also make the file from the answers that were downloaded last time.</p>
       )}
-      {result && files.length === 0 && (
+      {toCheck > 0 && (
+        <p {...stylex.props(styles.text)}>
+          {toCheck === 1 ? "There is 1 thing" : `There are ${toCheck.toLocaleString("en")} things`} you may want to look at first, such as a missing answer or a number much larger than the others. No file was made yet.
+        </p>
+      )}
+      {result && toCheck === 0 && files.length === 0 && (
         <p {...stylex.props(styles.text)}>
           {result.outcome.total === 0
             ? "This form has no submissions yet."
@@ -192,9 +216,10 @@ function StopButton() {
 
 export function doing(progress: Progress | undefined): string {
   if (!progress) return "Connecting to KoboToolbox…"
-  const { writing, formName, done, total } = progress
+  const { writing, photos, formName, done, total } = progress
   const count = (n: number) => n.toLocaleString("en")
   if (writing) return total > 1 ? `Writing the Excel files: ${count(done)} of ${count(total)}` : "Writing the Excel file…"
+  if (photos) return total > 0 ? `Downloading the photos: ${count(done)} of ${count(total)}` : "Downloading the photos…"
   if (total === 0) return `Reading “${formName}”…`
   return `Downloading “${formName}”: ${count(done)} of ${count(total)}`
 }

@@ -33,4 +33,8 @@ empty: string,
 /**
  * In a cell that stands for many submissions: which of their answers to write.
  */
-pick: Pick, decimals: number | null, area: AreaUnits | null, };
+pick: Pick, decimals: number | null, area: AreaUnits | null, 
+/**
+ * For photos: put the photo itself in the cell instead of its file name.
+ */
+photo: boolean, };

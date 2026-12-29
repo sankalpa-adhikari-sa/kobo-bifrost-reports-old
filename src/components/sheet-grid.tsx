@@ -203,6 +203,14 @@ export function SheetGrid({ sheet, zoom, ref, selected, target, onSelect, onKeyD
               />
             )
           })}
+          {sheet.pictures.map((p, i) => {
+            const row = virtual.measurementsCache[p.row - 1]
+            const first = items[0]?.index ?? 0
+            // A few rows more, for one that hangs over from above.
+            if (!row || row.index < first - 12 || row.index > (items.at(-1)?.index ?? 0)) return null
+            const size = { width: p.width * zoom, height: p.height * zoom }
+            return <img key={i} alt="" src={p.source} {...stylex.props(styles.picture)} style={{ ...size, top: row.start + p.top * zoom, left: ((lefts[p.col - 1] ?? 0) + p.left) * zoom }} />
+          })}
           {selected && <div {...stylex.props(styles.selection)} style={area(selected)} />}
           {target && <div {...stylex.props(styles.target)} style={area(target)} />}
         </div>
@@ -337,6 +345,7 @@ const styles = stylex.create({
   tall: { zIndex: 1 },
   text: { position: "absolute", top: 0, left: 0, display: "flex", paddingInline: 3, overflow: "hidden", lineHeight: 1.3, pointerEvents: "none" },
   wrapped: { overflowWrap: "anywhere", maxHeight: "100%" },
+  picture: { position: "absolute", zIndex: 1, pointerEvents: "none" },
   selection: { position: "absolute", zIndex: 2, borderWidth: 2, borderStyle: "solid", borderColor: GREEN, pointerEvents: "none" },
   target: { position: "absolute", zIndex: 2, borderWidth: 2, borderStyle: "dashed", borderColor: GREEN, backgroundColor: "rgb(31 122 69 / 0.15)", pointerEvents: "none" },
 })

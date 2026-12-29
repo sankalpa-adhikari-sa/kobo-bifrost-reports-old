@@ -13,6 +13,7 @@ const view: SheetView = {
   columns: [40, 100, 100, 100],
   styles: [],
   totalRows: 12,
+  pictures: [],
   rows: [
     { row: 1, height: 20, cells: [cell(1, "Farmers", [4, 1])] },
     { row: 2, height: 20, cells: [cell(1, "Office: ........")] },

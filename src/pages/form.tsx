@@ -21,6 +21,7 @@ import { FilterChips, FilterMenu, SearchMenu } from "@/components/filter-menu"
 import { KindIcon, kindIcons } from "@/components/kind-icon"
 import { LinkButton } from "@/components/link-button"
 import { doing, share } from "@/components/run"
+import { type Shown, SubmissionDialog } from "@/components/submission-dialog"
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/controls"
 import { Empty, Pill, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
@@ -29,7 +30,7 @@ import { Menu, TickItem } from "@/components/ui/menu"
 import { PageHeader, panelStyles } from "@/components/ui/page"
 import { toast } from "@/components/ui/toast"
 import { answerFilters } from "@/lib/answers"
-import { api, queries } from "@/lib/api"
+import { answersChanged, api, queries } from "@/lib/api"
 import type { Answers } from "@/lib/bindings/Answers"
 import type { FormDetail } from "@/lib/bindings/FormDetail"
 import type { Progress } from "@/lib/bindings/Progress"
@@ -55,9 +56,7 @@ export function FormPage() {
 
   const refresh = useMutation({
     mutationFn: () => api.refreshForm(uid, setProgress),
-    onSuccess: () => {
-      for (const queryKey of [["form", uid], ["forms"], ["preview"]]) void client.invalidateQueries({ queryKey })
-    },
+    onSuccess: () => answersChanged(uid),
     onError: (e) => toast.problem(e),
     onSettled: () => setProgress(undefined),
   })
@@ -121,6 +120,7 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
   const { uid } = detail.info
   const { languages } = detail.schema
   const scroller = useRef<HTMLDivElement>(null)
+  const [shown, setShown] = useState<Shown | null>(null)
   const [state, change] = useListState(`answers-${uid}`)
   const [{ hidden }, setPrefs] = useDisplayPrefs(`answers.${uid}`, { group: "", sort: "", hidden: [] })
   const typed = state.typed.trim().toLocaleLowerCase()
@@ -146,6 +146,14 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
     () => answers.rows.filter((row) => matchesFilters(row, filters, state.filters) && (!typed || row.some((a) => a.toLocaleLowerCase().includes(typed)))),
     [answers.rows, filters, state.filters, typed],
   )
+  const marks = useMemo(() => {
+    const corrected = new Map<string[], Set<number>>()
+    for (const [r, c] of answers.corrected) {
+      const row = answers.rows[r]
+      if (row) corrected.set(row, (corrected.get(row) ?? new Set()).add(c))
+    }
+    return { corrected, ids: new Map(answers.rows.map((row, i) => [row, answers.ids[i]])), leftOut: new Set(answers.leftOut.map((r) => answers.rows[r])) }
+  }, [answers])
   const about = useMemo(() => {
     const fields = new Map(detail.schema.fields.map((f) => [f.key, f]))
     return new Map(answers.columns.map((key, at) => [key, { at, kind: fields.get(key)?.kind }]))
@@ -232,14 +240,34 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
           {down.getVirtualItems().map((r) => {
             const row = rows[r.index]
             if (!row) return null
+            const id = marks.ids.get(row.original)
+            const corrected = marks.corrected.get(row.original)
+            const leftOut = marks.leftOut.has(row.original)
+            const show = (key?: string) => id !== undefined && setShown({ id, key })
             return (
-              <div key={row.id} role="row" aria-rowindex={r.index + 2} {...stylex.props(styles.tr)} style={{ transform: `translateY(${r.start}px)`, width }}>
-                <div {...stylex.props(styles.number)}>{r.index + 1}</div>
-                {across.getVirtualItems().map((v) => (
-                  <div key={v.key} role="gridcell" data-selectable {...stylex.props(styles.td)} style={{ left: NUMBER + v.start, width: v.size }}>
-                    {row.original[about.get(headers[v.index]?.id ?? "")?.at ?? 0]}
-                  </div>
-                ))}
+              <div key={row.id} role="row" aria-rowindex={r.index + 2} {...stylex.props(styles.tr, leftOut && styles.leftOut)} title={leftOut ? "Left out of every report" : undefined} style={{ transform: `translateY(${r.start}px)`, width }}>
+                <button type="button" aria-label={`Open submission ${r.index + 1}`} title="Read or correct this submission" onClick={() => show()} {...stylex.props(styles.number)}>
+                  {r.index + 1}
+                </button>
+                {across.getVirtualItems().map((v) => {
+                  const key = headers[v.index]?.id ?? ""
+                  const at = about.get(key)?.at ?? 0
+                  const changed = corrected?.has(at)
+                  return (
+                    <div
+                      key={v.key}
+                      role="gridcell"
+                      data-selectable
+                      title={changed ? "Corrected here" : undefined}
+                      // Not when the click was the end of marking a text to copy it.
+                      onClick={() => getSelection()?.isCollapsed !== false && show(key.startsWith("_") ? undefined : key)}
+                      {...stylex.props(styles.td, changed && styles.corrected)}
+                      style={{ left: NUMBER + v.start, width: v.size }}
+                    >
+                      {row.original[at]}
+                    </div>
+                  )
+                })}
               </div>
             )
           })}
@@ -250,6 +278,7 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
           </div>
         )}
       </div>
+      <SubmissionDialog uid={uid} shown={shown} language={language} onClose={() => setShown(null)} />
     </>
   )
 }
@@ -278,7 +307,9 @@ const styles = stylex.create({
   cut: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   grip: { position: "absolute", top: 6, bottom: 6, right: 0, width: 7, cursor: "col-resize", borderRightWidth: 1, borderRightStyle: "solid", borderRightColor: { default: colors.border, ":hover": colors.primary } },
   tr: { position: "absolute", top: 0, left: 0, height: ROW, minWidth: "100%", borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: colors.border, backgroundColor: { default: "transparent", ":hover": `color-mix(in oklch, ${colors.muted} 50%, transparent)` } },
-  number: { position: "sticky", left: 0, zIndex: 1, display: "flex", alignItems: "center", justifyContent: "flex-end", width: NUMBER, height: "100%", paddingInlineEnd: space[3], color: colors.mutedForeground, backgroundColor: colors.card, fontSize: font.xs, fontVariantNumeric: "tabular-nums" },
-  td: { position: "absolute", top: 0, height: "100%", paddingInline: space[2], lineHeight: `${ROW}px`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  leftOut: { opacity: 0.45, textDecorationLine: "line-through" },
+  corrected: { fontWeight: 600, color: colors.primary },
+  number: { position: "sticky", left: 0, zIndex: 1, display: "flex", alignItems: "center", justifyContent: "flex-end", width: NUMBER, height: "100%", paddingInlineEnd: space[3], cursor: "pointer", outline: "none", textDecorationLine: { default: "none", ":focus-visible": "underline" }, color: { default: colors.mutedForeground, ":hover": colors.foreground, ":focus-visible": colors.foreground }, backgroundColor: colors.card, fontSize: font.xs, fontVariantNumeric: "tabular-nums" },
+  td: { position: "absolute", top: 0, cursor: "pointer", height: "100%", paddingInline: space[2], lineHeight: `${ROW}px`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   none: { position: "sticky", left: 0, width: "100%" },
 })

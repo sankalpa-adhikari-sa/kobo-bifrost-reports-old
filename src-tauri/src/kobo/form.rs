@@ -18,7 +18,15 @@ pub enum FieldKind {
     DateTime,
     Time,
     Location,
+    Photo,
     Media,
+}
+
+impl FieldKind {
+    /// Whether someone can type or choose another answer in the app.
+    pub fn correctable(self) -> bool {
+        !matches!(self, Self::Photo | Self::Media | Self::Location)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -44,6 +52,12 @@ pub struct Field {
     /// The repeating group it belongs to, by path.
     pub repeat: Option<String>,
     pub choices: Vec<Choice>,
+    /// The form insists on an answer.
+    #[serde(default)]
+    pub required: bool,
+    /// Only asked when something else was answered in a certain way.
+    #[serde(default)]
+    pub conditional: bool,
     /// A file of the form that holds the choices (`applicants.csv`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
@@ -99,20 +113,21 @@ impl FormSchema {
                 .collect()
         };
 
-        // (name, labels, whether it repeats)
-        let mut open: Vec<(String, Vec<Option<String>>, bool)> = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
         for row in content["survey"].as_array().map(Vec::as_slice).unwrap_or_default() {
             let raw = row["type"].as_str().unwrap_or_default();
             let (kind, list) = raw.split_once(' ').map_or((raw, None), |(k, l)| (k, Some(l.trim())));
             let list = row["select_from_list_name"].as_str().or(list);
             let name = row["name"].as_str().or_else(|| row["$autoname"].as_str()).unwrap_or_default().to_owned();
+            let conditional = row["relevant"].as_str().is_some_and(|r| !r.trim().is_empty())
+                || open.last().is_some_and(|o| o.conditional);
             match kind {
                 "begin_group" | "begin_repeat" | "begin group" | "begin repeat" | "begin" | "begin_score"
                 | "begin_rank" | "begin_kobomatrix" => {
                     let repeats = kind.contains("repeat") || list == Some("repeat");
-                    open.push((name, labels(&row["label"], count), repeats));
+                    open.push(Open { name, labels: labels(&row["label"], count), repeats, conditional });
                     if repeats {
-                        let (key, labels) = (path_of(&open), open.last().map(|o| o.1.clone()).unwrap_or_default());
+                        let (key, labels) = (path_of(&open), open.last().map(|o| o.labels.clone()).unwrap_or_default());
                         schema.repeats.push(Repeat { key, labels });
                     }
                     continue;
@@ -135,7 +150,8 @@ impl FormSchema {
                 "datetime" | "dateTime" | "start" | "end_time" => FieldKind::DateTime,
                 "time" => FieldKind::Time,
                 "geopoint" | "geotrace" | "geoshape" | "start-geopoint" => FieldKind::Location,
-                "image" | "audio" | "video" | "file" | "background-audio" => FieldKind::Media,
+                "image" => FieldKind::Photo,
+                "audio" | "video" | "file" | "background-audio" => FieldKind::Media,
                 // Notes and settings hold no answers.
                 _ => continue,
             };
@@ -148,11 +164,19 @@ impl FormSchema {
             };
             let file = row["file"].as_str().or(list.filter(|l| l.ends_with(".csv") || l.ends_with(".geojson")));
             schema.fields.push(Field {
-                repeat: open.iter().rposition(|o| o.2).map(|i| path_of(&open[..=i])),
-                groups: open.iter().map(|o| o.1.clone()).filter(|l| l.iter().any(Option::is_some)).collect(),
+                repeat: open.iter().rposition(|o| o.repeats).map(|i| path_of(&open[..=i])),
+                groups: open.iter().map(|o| o.labels.clone()).filter(|l| l.iter().any(Option::is_some)).collect(),
                 labels: labels(&row["label"], count),
                 choices: if file.is_none() { list.map(choices_of).unwrap_or_default() } else { vec![] },
                 choice_file: file.map(str::to_owned),
+                // Some forms have a rule here instead of a yes; that is not always yes.
+                required: match &row["required"] {
+                    Value::Bool(b) => *b,
+                    v => v
+                        .as_str()
+                        .is_some_and(|t| ["true", "true()", "yes"].contains(&t.trim().to_lowercase().as_str())),
+                },
+                conditional,
                 key,
                 name,
                 kind,
@@ -167,6 +191,8 @@ impl FormSchema {
             repeat: None,
             choices: vec![],
             choice_file: None,
+            required: false,
+            conditional: false,
         }));
         schema
     }
@@ -211,13 +237,35 @@ impl FormSchema {
         }
     }
 
+    /// Forms ask for photos with a question for any file too, and older saved forms do not know
+    /// the difference: the answers tell.
+    pub fn find_photos(&mut self, submissions: &[Value]) {
+        const ENDINGS: [&str; 5] = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
+        for field in self.fields.iter_mut().filter(|f| f.kind == FieldKind::Media && f.repeat.is_none()) {
+            let mut names =
+                submissions.iter().filter_map(|s| s[&field.key].as_str()).filter(|t| !t.is_empty()).peekable();
+            let photo = |t: &str| ENDINGS.iter().any(|e| t.to_lowercase().ends_with(e));
+            if names.peek().is_some() && names.all(photo) {
+                field.kind = FieldKind::Photo;
+            }
+        }
+    }
+
     pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.key == key)
     }
 }
 
-fn path_of(open: &[(String, Vec<Option<String>>, bool)]) -> String {
-    open.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join("/")
+/// A group whose end has not come yet.
+struct Open {
+    name: String,
+    labels: Vec<Option<String>>,
+    repeats: bool,
+    conditional: bool,
+}
+
+fn path_of(open: &[Open]) -> String {
+    open.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join("/")
 }
 
 /// Text of a JSON value that is a plain word or number.

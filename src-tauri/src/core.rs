@@ -1,6 +1,6 @@
 //! Everything the app can do, apart from how the page asks for it (commands.rs).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,14 +11,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::db::{Column, Db, FileRow, FormRow, ReportRow};
+use crate::backup::{Backup, SavedCorrection, SavedReport};
+use crate::db::{Column, Correction, Db, FileRow, FormRow, LEFT_OUT, ReportRow};
 use crate::error::{Error, Result};
 use crate::kobo::client::{Kobo, server_url};
-use crate::kobo::form::FormSchema;
-use crate::report::build::{Built, Outcome, Source, build, safe_file_name};
+use crate::kobo::form::{Field, FieldKind, FormSchema};
+use crate::photo::{Photo, prepare};
+use crate::report::build::{Built, Outcome, Source, build, photos_in, safe_file_name};
+use crate::report::check::{Finding, FindingKind, Names, check, label, mark};
 use crate::report::model::{Auto, DateStyle, Design, Format, Part, SheetDesign, Split};
 use crate::report::suggest::{Layout, find_layout, format_for, suggest_sheet};
-use crate::report::values::{Record, records, write_answer};
+use crate::report::values::{Record, correct, parse_date, records, write_answer};
 use crate::schedule::{Every, Schedule};
 use crate::secrets::Secrets;
 use crate::share::Shared;
@@ -26,7 +29,7 @@ use crate::xlsx::Package;
 use crate::xlsx::view::{SheetView, Viewer};
 
 pub struct Core {
-    db: Mutex<Db>,
+    db: Arc<Mutex<Db>>,
     secrets: Arc<Secrets>,
     client: Mutex<Option<Kobo>>,
     default_folder: PathBuf,
@@ -88,6 +91,59 @@ pub struct Answers {
     pub columns: Vec<String>,
     /// Newest first.
     pub rows: Vec<Vec<String>>,
+    /// The submission of each row.
+    #[ts(type = "number[]")]
+    pub ids: Vec<i64>,
+    /// Row and column of the answers that were corrected in the app.
+    pub corrected: Vec<(u32, u32)>,
+    /// Rows that are left out of every report.
+    pub left_out: Vec<u32>,
+}
+
+/// One submission with everything that can be corrected.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Submission {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub who: String,
+    pub submitted: String,
+    pub left_out: bool,
+    pub answers: Vec<OneAnswer>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OneAnswer {
+    pub key: String,
+    /// As it is read, and as the form keeps it.
+    pub text: String,
+    pub raw: String,
+    /// What KoboToolbox has, when it was corrected here.
+    pub before: Option<String>,
+}
+
+/// What to look at before a report's files are made.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Checked {
+    pub findings: Vec<Finding>,
+    /// Submissions the report uses, and how many findings someone called fine before.
+    pub submissions: u32,
+    pub accepted: u32,
+}
+
+/// What a backup holds, or what was added from it.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BackupInfo {
+    pub saved_at: String,
+    pub reports: Vec<String>,
+    pub corrections: u32,
 }
 
 /// A report someone shared, before it is added.
@@ -179,6 +235,8 @@ pub struct FileInfo {
 pub struct RunResult {
     pub files: Vec<FileInfo>,
     pub outcome: Outcome,
+    /// Findings nobody looked at yet. When there are any, no file was made.
+    pub to_check: u32,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -196,8 +254,9 @@ pub struct Preview {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Progress {
-    /// Files are being written; before that, submissions are downloaded.
+    /// Files are being written; before that, submissions and then photos are downloaded.
     pub writing: bool,
+    pub photos: bool,
     pub form_name: String,
     pub done: usize,
     pub total: usize,
@@ -271,7 +330,7 @@ fn form_of(asset: &Value) -> Option<FormRow> {
 impl Core {
     pub fn new(db: Db, secrets: Secrets, default_folder: PathBuf) -> Self {
         Self {
-            db: Mutex::new(db),
+            db: Arc::new(Mutex::new(db)),
             secrets: Arc::new(secrets),
             client: Mutex::new(None),
             default_folder,
@@ -411,8 +470,8 @@ impl Core {
         let db = self.db();
         let gone = || Error::msg("This form is not in your account any more.");
         let info = db.form(uid)?.ok_or_else(gone)?.into();
-        let schema = db.schema(uid)?.ok_or_else(gone)?;
-        let rows = db.submissions(uid)?;
+        db.schema(uid)?.ok_or_else(gone)?;
+        let (schema, rows) = load(&db, uid)?;
         drop(db);
         let mut recent = records(&schema, &rows[rows.len().saturating_sub(30)..]);
         recent.reverse();
@@ -444,9 +503,17 @@ impl Core {
         let mut form = form_of(&asset).ok_or_else(|| Error::msg("KoboToolbox sent something that is not a form."))?;
         let mut schema = FormSchema::from_content(&asset["content"]);
         let name = form.name.clone();
-        progress(Progress { writing: false, form_name: name.clone(), done: 0, total: form.submissions as usize });
+        progress(Progress {
+            writing: false,
+            photos: false,
+            form_name: name.clone(),
+            done: 0,
+            total: form.submissions as usize,
+        });
         let rows = kobo
-            .submissions(uid, |done, total| progress(Progress { writing: false, form_name: name.clone(), done, total }))
+            .submissions(uid, |done, total| {
+                progress(Progress { writing: false, photos: false, form_name: name.clone(), done, total })
+            })
             .await?;
 
         let wanted: Vec<String> = schema.fields.iter().filter_map(|f| f.choice_file.clone()).collect();
@@ -472,26 +539,209 @@ impl Core {
     /// A form's submissions as a table to look through.
     pub fn answers(&self, uid: &str, language: usize) -> Result<Answers> {
         let db = self.db();
-        let schema = db.schema(uid)?.unwrap_or_default();
-        let rows = db.submissions(uid)?;
+        let (schema, submissions) = load(&db, uid)?;
+        let corrections = db.corrections(uid)?;
         drop(db);
         let fields: Vec<_> = schema.fields.iter().filter(|f| f.repeat.is_none()).collect();
-        let as_text = Format { date: DateStyle::Iso, ..Default::default() };
-        let rows = records(&schema, &rows)
+        let mut records = records(&schema, &submissions);
+        records.reverse();
+        let ids: Vec<i64> = records.iter().map(id_of).collect();
+        let row = |c: &Correction| ids.iter().position(|id| *id == c.submission).map(|i| i as u32);
+        let column = |key: &str| fields.iter().position(|f| f.key == key).map(|i| i as u32);
+        Ok(Answers {
+            columns: fields.iter().map(|f| f.key.clone()).collect(),
+            rows: records.iter().map(|r| fields.iter().map(|f| read(r, f, language)).collect()).collect(),
+            corrected: corrections.iter().filter_map(|c| Some((row(c)?, column(&c.key)?))).collect(),
+            left_out: corrections.iter().filter(|c| c.key == LEFT_OUT).filter_map(row).collect(),
+            ids,
+        })
+    }
+
+    // ---- correcting answers ----
+
+    pub fn submission(&self, uid: &str, id: i64, language: usize) -> Result<Submission> {
+        let db = self.db();
+        let (schema, corrected) = load(&db, uid)?;
+        let before = db.submissions(uid)?;
+        let corrections = db.corrections(uid)?;
+        drop(db);
+        let all = records(&schema, &corrected);
+        let gone = || Error::msg("This submission is not in KoboToolbox any more.");
+        let record = all.iter().find(|r| id_of(r) == id).ok_or_else(gone)?;
+        let before = records(&schema, &before).into_iter().find(|r| id_of(r) == id).ok_or_else(gone)?;
+        let mine = |key: &str| corrections.iter().any(|c| c.submission == id && c.key == key);
+        let answers = schema
+            .fields
             .iter()
-            .rev()
-            .map(|record| {
-                fields
-                    .iter()
-                    .map(|f| {
-                        let format =
-                            if f.kind == crate::kobo::form::FieldKind::Date { &as_text } else { &Format::default() };
-                        write_answer(record, &f.key, Some(f), format, language).into_text(Default::default())
-                    })
-                    .collect()
+            .filter(|f| f.repeat.is_none() && !f.name.starts_with('_'))
+            .map(|f| OneAnswer {
+                key: f.key.clone(),
+                text: read(record, f, language),
+                raw: record.text(&f.key).unwrap_or_default(),
+                before: mine(&f.key).then(|| read(&before, f, language)),
             })
             .collect();
-        Ok(Answers { columns: fields.iter().map(|f| f.key.clone()).collect(), rows })
+        Ok(Submission {
+            id,
+            who: Names::new(&schema, &[], &all.iter().collect::<Vec<_>>(), language).of(record),
+            submitted: record.submitted.clone(),
+            left_out: mine(LEFT_OUT),
+            answers,
+        })
+    }
+
+    /// Writes an answer anew for every report; KoboToolbox is not told. None takes that back.
+    pub fn correct_answer(&self, uid: &str, id: i64, key: &str, value: Option<&str>) -> Result<()> {
+        let db = self.db();
+        let schema = db.schema(uid)?.unwrap_or_default();
+        let field = schema.field(key).ok_or_else(|| Error::msg("This question is not in the form any more."))?;
+        let Some(value) = value.map(str::trim) else { return db.remove_correction(uid, id, key) };
+        let value = checked_answer(field, value)?;
+        let was = raw_answer(&schema, &db.submissions(uid)?, id, key)
+            .ok_or_else(|| Error::msg("This submission is not in KoboToolbox any more."))?;
+        if was == value {
+            return db.remove_correction(uid, id, key);
+        }
+        let correction = Correction { submission: id, key: key.into(), value, was, created_at: now() };
+        db.add_correction(uid, &correction, true).map(|_| ())
+    }
+
+    /// Leaves a whole submission out of every report, or takes it in again.
+    pub fn leave_out(&self, uid: &str, id: i64, on: bool) -> Result<()> {
+        if !on {
+            return self.db().remove_correction(uid, id, LEFT_OUT);
+        }
+        let (value, was) = ("left out".into(), String::new());
+        let correction = Correction { submission: id, key: LEFT_OUT.into(), value, was, created_at: now() };
+        self.db().add_correction(uid, &correction, true).map(|_| ())
+    }
+
+    // ---- checking answers ----
+
+    /// Looks through the answers of a report that were downloaded last.
+    pub async fn check(&self, id: i64, progress: impl FnMut(Progress)) -> Result<Checked> {
+        let row = self.db().report(id)?;
+        let gathered = {
+            let _one = self.working.lock().await;
+            self.gather(&row, false, progress).await?
+        };
+        self.look(Arc::new(row), Arc::new(gathered)).await
+    }
+
+    async fn look(&self, row: Arc<ReportRow>, gathered: Arc<Gathered>) -> Result<Checked> {
+        let (accepted, corrections, before) = {
+            let db = self.db();
+            (db.accepted(&row.form_uid)?, db.corrections(&row.form_uid)?, db.submissions(&row.form_uid)?)
+        };
+        tokio::task::spawn_blocking(move || {
+            let source = gathered.source(&row, &|_| None);
+            let mut findings = check(&source);
+            findings.extend(changed_since(&row, &gathered.main, &before, &corrections));
+            let all = findings.len();
+            findings.retain(|f| !accepted.contains(&f.mark));
+            Ok(Checked {
+                submissions: crate::report::build::used(&source) as u32,
+                accepted: (all - findings.len()) as u32,
+                findings,
+            })
+        })
+        .await
+        .map_err(Error::other)?
+    }
+
+    /// Calls findings fine, so they are not shown again while the answer stays as it is.
+    pub fn accept(&self, id: i64, marks: &[String], on: bool) -> Result<()> {
+        let db = self.db();
+        let uid = db.report(id)?.form_uid;
+        db.together(|| marks.iter().try_for_each(|m| db.set_accepted(&uid, m, on)))
+    }
+
+    // ---- backup ----
+
+    pub fn save_backup(&self, path: &Path) -> Result<BackupInfo> {
+        let backup = {
+            let db = self.db();
+            let saved = |r: ReportRow| -> Result<SavedReport> {
+                Ok(SavedReport {
+                    template: db.template(r.id)?,
+                    schedule: serde_json::from_str(&r.schedule).unwrap_or_default(),
+                    name: r.name,
+                    form_uid: r.form_uid,
+                    template_name: r.template_name,
+                    design: r.design,
+                })
+            };
+            let reports = db.reports()?.into_iter().map(saved).collect::<Result<Vec<_>>>()?;
+            let forms = db.forms_with_work()?;
+            let (mut corrections, mut accepted) = (Vec::new(), Vec::new());
+            for (uid, _) in &forms {
+                let mine = db.corrections(uid)?.into_iter();
+                corrections.extend(mine.map(|correction| SavedCorrection { form_uid: uid.clone(), correction }));
+                accepted.extend(db.accepted(uid)?.into_iter().map(|mark| (uid.clone(), mark)));
+            }
+            Backup::new(now(), forms, reports, corrections, accepted)
+        };
+        write_whole(path, &backup.pack()?)?;
+        Ok((&backup).into())
+    }
+
+    pub fn open_backup(&self, path: &Path) -> Result<BackupInfo> {
+        Ok((&Backup::unpack(&read_file(path)?)?).into())
+    }
+
+    /// Adds what a backup has and this computer does not. Nothing that is here is changed.
+    pub fn restore_backup(&self, path: &Path) -> Result<BackupInfo> {
+        let backup = Backup::unpack(&read_file(path)?)?;
+        for r in &backup.reports {
+            Package::open(&r.template)?;
+        }
+        let db = self.db();
+        let mut added = BackupInfo { saved_at: backup.saved_at.clone(), ..Default::default() };
+        db.together(|| {
+            let known =
+                |uid: &str| backup.forms.iter().find(|(u, _)| u == uid).map_or("Form", |(_, name)| name.as_str());
+            let mentioned = backup.reports.iter().map(|r| &r.form_uid);
+            let mentioned = mentioned.chain(backup.corrections.iter().map(|c| &c.form_uid));
+            for uid in mentioned.chain(backup.accepted.iter().map(|(uid, _)| uid)) {
+                db.add_unseen_form(uid, known(uid))?;
+            }
+            let mut here = db.reports()?;
+            for r in &backup.reports {
+                let design = serde_json::to_value(&r.design)?;
+                let mut same = false;
+                for old in here.iter().filter(|h| h.form_uid == r.form_uid && h.name == r.name) {
+                    same |= serde_json::to_value(&old.design)? == design && db.template(old.id)? == r.template;
+                }
+                if same {
+                    continue;
+                }
+                let taken = |name: &str| here.iter().any(|h| h.name == name);
+                let name =
+                    match taken(&r.name) {
+                        false => r.name.clone(),
+                        true => (1..)
+                            .map(|n| {
+                                if n == 1 { format!("{} (backup)", r.name) } else { format!("{} (backup {n})", r.name) }
+                            })
+                            .find(|n| !taken(n))
+                            .unwrap_or_default(),
+                    };
+                let schedule = serde_json::to_string(&r.schedule)?;
+                let id =
+                    db.add_report(&name, &r.form_uid, &r.template_name, &r.template, &r.design, &schedule, &now())?;
+                // Its next turn is the next time by the clock, not all the ones missed since.
+                if r.schedule.every != Every::Never {
+                    db.update_report(id, Column::CheckedAt, Some(&now()))?;
+                }
+                here.push(db.report(id)?);
+                added.reports.push(name);
+            }
+            for c in &backup.corrections {
+                added.corrections += u32::from(db.add_correction(&c.form_uid, &c.correction, false)?);
+            }
+            backup.accepted.iter().try_for_each(|(uid, mark)| db.set_accepted(uid, mark, true))
+        })?;
+        Ok(added)
     }
 
     // ---- reports ----
@@ -700,34 +950,125 @@ impl Core {
             seen.push(uid);
         }
         let db = self.db();
-        let load = |uid: &str| -> Result<(FormSchema, Vec<Value>)> {
-            Ok((db.schema(uid)?.unwrap_or_default(), db.submissions(uid)?))
+        let wanted = |uid: &str| -> Result<(FormSchema, Vec<Value>)> {
+            let (schema, mut rows) = load(&db, uid)?;
+            let out: HashSet<i64> =
+                db.corrections(uid)?.into_iter().filter(|c| c.key == LEFT_OUT).map(|c| c.submission).collect();
+            rows.retain(|r| !r["_id"].as_i64().is_some_and(|id| out.contains(&id)));
+            Ok((schema, rows))
         };
-        let main = load(uids[0])?;
-        let linked = uids[1..].iter().map(|u| load(u)).collect::<Result<Vec<_>>>()?;
-        Ok(Gathered { template: db.template(row.id)?, main, linked })
+        let main = wanted(uids[0])?;
+        let linked = uids[1..].iter().map(|u| wanted(u)).collect::<Result<Vec<_>>>()?;
+        let forms = uids.iter().map(|u| (*u).to_owned()).collect();
+        Ok(Gathered { template: db.template(row.id)?, main, linked, forms })
+    }
+
+    /// Finds photos that were downloaded before.
+    fn kept_photos(&self) -> impl Fn(&Photo) -> Option<Vec<u8>> + Send + 'static {
+        let db = self.db.clone();
+        move |photo| db.lock().unwrap_or_else(|e| e.into_inner()).photo(&photo.id).ok().flatten()
+    }
+
+    /// Downloads the photos that are not here yet, a few at a time. One the server does not give
+    /// is left out; without a connection the whole thing ends.
+    async fn fetch_photos(
+        &self,
+        photos: Vec<Photo>,
+        gathered: &Gathered,
+        mut tell: impl FnMut(usize, usize),
+    ) -> Result<()> {
+        let mut wanted = Vec::new();
+        for p in photos {
+            if !self.db().has_photo(&p.id)? {
+                wanted.push(p);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let kobo = self.kobo().await?;
+        let homes = gathered.homes_of_photos();
+        let (total, mut done) = (wanted.len(), 0);
+        let mut wanted = wanted.into_iter();
+        let mut running = tokio::task::JoinSet::new();
+        tell(0, total);
+        loop {
+            while running.len() < 4
+                && let Some(photo) = wanted.next()
+            {
+                let kobo = kobo.clone();
+                running.spawn(async move {
+                    let ready = match kobo.photo(&photo).await {
+                        Ok(bytes) => tokio::task::spawn_blocking(move || prepare(&bytes)).await.map_err(Error::other),
+                        Err(e) => Err(e),
+                    };
+                    (photo.id, ready)
+                });
+            }
+            let Some(one) = running.join_next().await else { return Ok(()) };
+            let (id, ready) = one.map_err(Error::other)?;
+            match ready {
+                Ok(Some(bytes)) => {
+                    let home = homes.get(&id).map_or(gathered.forms[0].as_str(), |f| f.as_str());
+                    self.db().save_photo(&id, home, &bytes)?;
+                }
+                Ok(None) => log::warn!("a photo is not a picture this app can read"),
+                Err(e @ (Error::Offline(_) | Error::BadToken)) => return Err(e),
+                Err(e) => log::warn!("a photo was not downloaded: {e}"),
+            }
+            if self.stopped.load(Ordering::Relaxed) {
+                return Err(Error::msg("You stopped it before a file was made."));
+            }
+            done += 1;
+            tell(done, total);
+        }
     }
 
     /// The first file as it would be made now, from a design that may not be saved yet.
     pub async fn preview(&self, id: i64, design: Design, progress: impl FnMut(Progress)) -> Result<Preview> {
         let mut row = self.db().report(id)?;
         row.design = design;
-        let gathered = {
+        let mut progress = progress;
+        let (gathered, later) = {
             let _one = self.working.lock().await;
-            self.gather(&row, false, progress).await?
+            self.stopped.store(false, Ordering::Relaxed);
+            let gathered = self.gather(&row, false, &mut progress).await?;
+            let mut photos = photos_in(&gathered.source(&row, &|_| None), true)?;
+            let mut later = 0;
+            for p in photos.split_off(PREVIEW_PHOTOS.min(photos.len())) {
+                later += usize::from(!self.db().has_photo(&p.id)?);
+            }
+            let name = row.form_name.clone();
+            let tell =
+                |done, total| progress(Progress { writing: false, photos: true, form_name: name.clone(), done, total });
+            match self.fetch_photos(photos, &gathered, tell).await {
+                // The rest of the file can be looked at without them.
+                Ok(()) | Err(Error::Offline(_) | Error::BadToken | Error::NotConnected) => (gathered, later),
+                Err(e) => return Err(e),
+            }
         };
+        let kept = self.kept_photos();
         tokio::task::spawn_blocking(move || {
             let mut first = None;
-            let outcome = gathered.build(&row, |file, _| {
+            let mut outcome = gathered.build(&row, &kept, |file, _| {
                 first = Some(file);
                 Ok(false)
             })?;
+            let lost = outcome.missing_photos.saturating_sub(later);
+            if lost > 0 {
+                outcome.warnings.push(missing_photos(lost));
+            }
+            if later > 0 {
+                outcome.warnings.push(format!(
+                    "Only the first {PREVIEW_PHOTOS} photos are shown here. The Excel file gets all of them."
+                ));
+            }
             let Some(file) = first else {
                 return Ok(Preview { sheets: vec![], file_name: String::new(), more_files: false, outcome });
             };
             let package = Package::open(&file.bytes)?;
             Ok(Preview {
-                sheets: Viewer::new(&package)?.sheets(&package)?,
+                sheets: Viewer::new(&package)?.sheets_with_pictures(&package)?,
                 file_name: format!("{}.{}", file.name, file.extension),
                 more_files: file.submissions < outcome.used,
                 outcome,
@@ -737,12 +1078,11 @@ impl Core {
         .map_err(Error::other)?
     }
 
-    /// Downloads new submissions and makes the files. `saved`: use what was downloaded before.
+    /// Downloads new submissions and makes the files.
     pub async fn run(
         &self,
         id: i64,
-        saved: bool,
-        automatic: bool,
+        how: Run,
         mut progress: impl FnMut(Progress) + Send + 'static,
     ) -> Result<RunResult> {
         let _one = self.working.lock().await;
@@ -753,12 +1093,30 @@ impl Core {
                 "This report is not set up yet. Choose which answers go into the Excel file first.",
             ));
         }
-        let gathered = self.gather(&row, !saved, &mut progress).await?;
+        let automatic = how == Run::Automatic;
+        let saved = matches!(how, Run::Saved { .. });
+        let gathered = Arc::new(self.gather(&row, !saved, &mut progress).await?);
         let mark = gathered.mark();
         let schedule: Schedule = serde_json::from_str(&row.schedule).unwrap_or_default();
         if automatic && schedule.only_new && row.data_mark.as_deref() == Some(mark.as_str()) {
-            return Ok(RunResult { files: vec![], outcome: Outcome::default() });
+            return Ok(RunResult { files: vec![], outcome: Outcome::default(), to_check: 0 });
         }
+        if matches!(how, Run::Download | Run::Saved { checked: false }) {
+            let to_check = self.look(row.clone(), gathered.clone()).await?.findings.len() as u32;
+            if to_check > 0 {
+                return Ok(RunResult { files: vec![], outcome: Outcome::default(), to_check });
+            }
+        }
+        let photos = photos_in(&gathered.source(&row, &|_| None), false)?;
+        let name = row.form_name.clone();
+        let tell =
+            |done, total| progress(Progress { writing: false, photos: true, form_name: name.clone(), done, total });
+        match self.fetch_photos(photos, &gathered, tell).await {
+            // Saved answers were chosen because there is no connection.
+            Err(Error::Offline(_) | Error::NotConnected) if saved => {}
+            done => done?,
+        }
+        let kept = self.kept_photos();
         let folder = self.output_folder()?;
         let made = row.clone();
         let stopped = self.stopped.clone();
@@ -769,16 +1127,20 @@ impl Core {
             };
             let mut paths = Vec::new();
             let mut wanted = 0;
-            let mut tell =
-                |done, total| progress(Progress { writing: true, form_name: made.form_name.clone(), done, total });
+            let mut tell = |done, total| {
+                progress(Progress { writing: true, photos: false, form_name: made.form_name.clone(), done, total })
+            };
             tell(0, 0);
-            let mut outcome = gathered.build(&made, |file, total| {
+            let mut outcome = gathered.build(&made, &kept, |file, total| {
                 std::fs::create_dir_all(&folder)?;
                 paths.push((write_new(&folder, &file.name, file.extension, &file.bytes)?, file.submissions));
                 wanted = total;
                 tell(paths.len(), total);
                 Ok(!stopped.load(Ordering::Relaxed))
             })?;
+            if outcome.missing_photos > 0 {
+                outcome.warnings.push(missing_photos(outcome.missing_photos));
+            }
             let whole = paths.len() == wanted;
             if !whole {
                 outcome.warnings.push(format!("You stopped it. {} of {wanted} files were made.", paths.len()));
@@ -799,7 +1161,7 @@ impl Core {
         if whole {
             db.update_report(id, Column::DataMark, Some(&mark))?;
         }
-        Ok(RunResult { files, outcome })
+        Ok(RunResult { files, outcome, to_check: 0 })
     }
 
     /// Ends the current run after the file it is writing. Files already made stay.
@@ -852,22 +1214,43 @@ struct Gathered {
     template: Vec<u8>,
     main: (FormSchema, Vec<Value>),
     linked: Vec<(FormSchema, Vec<Value>)>,
+    /// Their ids: the report's own form, then the linked ones.
+    forms: Vec<String>,
 }
 
+type FindPhoto<'a> = &'a dyn Fn(&Photo) -> Option<Vec<u8>>;
+
 impl Gathered {
-    fn build(&self, row: &ReportRow, each: impl FnMut(Built, usize) -> Result<bool>) -> Result<Outcome> {
-        build(
-            &Source {
-                template: &self.template,
-                report_name: &row.name,
-                design: &row.design,
-                schema: &self.main.0,
-                submissions: &self.main.1,
-                linked: &self.linked,
-                today: Local::now().date_naive(),
-            },
-            each,
-        )
+    fn source<'a>(&'a self, row: &'a ReportRow, photos: FindPhoto<'a>) -> Source<'a> {
+        Source {
+            template: &self.template,
+            report_name: &row.name,
+            design: &row.design,
+            schema: &self.main.0,
+            submissions: &self.main.1,
+            linked: &self.linked,
+            today: Local::now().date_naive(),
+            photos,
+        }
+    }
+
+    fn build(
+        &self,
+        row: &ReportRow,
+        photos: FindPhoto,
+        each: impl FnMut(Built, usize) -> Result<bool>,
+    ) -> Result<Outcome> {
+        build(&self.source(row, photos), each)
+    }
+
+    /// The form every photo came with.
+    fn homes_of_photos(&self) -> HashMap<String, String> {
+        let all = std::iter::once(&self.main.1).chain(self.linked.iter().map(|l| &l.1));
+        all.zip(&self.forms)
+            .flat_map(|(rows, form)| rows.iter().map(move |r| (r, form)))
+            .flat_map(|(r, form)| r["_attachments"].as_array().into_iter().flatten().map(move |a| (a, form)))
+            .filter_map(|(a, form)| Some((a["uid"].as_str()?.to_owned(), form.clone())))
+            .collect()
     }
 
     /// Changes when any answer does.
@@ -886,6 +1269,134 @@ impl Gathered {
             }
         }
         format!("{:016x}", hasher.finish())
+    }
+}
+
+/// How a report is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    /// With new submissions. Odd answers are pointed out first.
+    Download,
+    /// From what was downloaded before. `checked`: someone saw the odd answers and goes on.
+    Saved { checked: bool },
+    /// By the clock, with nobody there to ask.
+    Automatic,
+}
+
+/// A preview does not wait for hundreds of photos.
+const PREVIEW_PHOTOS: usize = 24;
+
+fn missing_photos(n: usize) -> String {
+    let (photos, names) =
+        if n == 1 { ("photo is", "its file name is") } else { ("photos are", "their file names are") };
+    format!("{n} {photos} not on this computer, so {names} written instead.")
+}
+
+/// A form with its saved submissions, corrected.
+fn load(db: &Db, uid: &str) -> Result<(FormSchema, Vec<Value>)> {
+    let mut schema = db.schema(uid)?.unwrap_or_default();
+    let mut rows = db.submissions(uid)?;
+    let corrections = db.corrections(uid)?;
+    let mine: Vec<(i64, &str, &str)> = corrections
+        .iter()
+        .filter(|c| c.key != LEFT_OUT)
+        .map(|c| (c.submission, c.key.as_str(), c.value.as_str()))
+        .collect();
+    correct(&schema, &mut rows, &mine);
+    schema.find_photos(&rows);
+    Ok((schema, rows))
+}
+
+fn id_of(record: &Record) -> i64 {
+    record.answers.get("_id").and_then(Value::as_i64).unwrap_or_default()
+}
+
+/// An answer as the page shows it.
+fn read(record: &Record, field: &Field, language: usize) -> String {
+    let date = if field.kind == FieldKind::Date { DateStyle::Iso } else { DateStyle::default() };
+    let format = Format { date, ..Default::default() };
+    write_answer(record, &field.key, Some(field), &format, language).into_text(Default::default())
+}
+
+/// What KoboToolbox has for a question; empty without an answer, none without the submission.
+fn raw_answer(schema: &FormSchema, rows: &[Value], id: i64, key: &str) -> Option<String> {
+    records(schema, rows).iter().find(|r| id_of(r) == id).map(|r| r.text(key).unwrap_or_default())
+}
+
+/// A typed answer the way the form would keep it.
+fn checked_answer(field: &Field, typed: &str) -> Result<String> {
+    if typed.is_empty() {
+        return Ok(String::new());
+    }
+    let known = |code: &str| field.choices.is_empty() || field.choices.iter().any(|c| c.name == code);
+    let choice = || Error::msg("Choose one of the answers of the form.");
+    match field.kind {
+        FieldKind::Number => {
+            let number = crate::bs_date::to_ascii_digits(typed).replace(',', "");
+            match number.trim().parse::<f64>() {
+                Ok(n) if n.is_finite() => Ok(number.trim().to_owned()),
+                _ => Err(Error::msg("Type a number.")),
+            }
+        }
+        FieldKind::Date | FieldKind::DateTime => {
+            parse_date(typed).map(|_| typed.to_owned()).ok_or_else(|| Error::msg("Choose a date."))
+        }
+        FieldKind::SelectOne => known(typed).then(|| typed.to_owned()).ok_or_else(choice),
+        FieldKind::SelectMany => typed.split_whitespace().all(known).then(|| typed.to_owned()).ok_or_else(choice),
+        FieldKind::Photo | FieldKind::Media | FieldKind::Location => {
+            Err(Error::msg("This kind of answer can only be changed in KoboToolbox."))
+        }
+        FieldKind::Text | FieldKind::Calculated | FieldKind::Time => Ok(typed.to_owned()),
+    }
+}
+
+/// Corrections of an answer that got yet another one in KoboToolbox afterwards.
+fn changed_since(
+    row: &ReportRow,
+    (schema, corrected): &(FormSchema, Vec<Value>),
+    before: &[Value],
+    corrections: &[Correction],
+) -> Vec<Finding> {
+    if corrections.is_empty() {
+        return vec![];
+    }
+    let language = row.design.language;
+    let (now, before) = (records(schema, corrected), records(schema, before));
+    let names = Names::new(schema, &[], &now.iter().collect::<Vec<_>>(), language);
+    let one = |c: &Correction| -> Option<Finding> {
+        let field = schema.field(&c.key)?;
+        let mine = now.iter().find(|r| id_of(r) == c.submission)?;
+        let theirs = before.iter().find(|r| id_of(r) == c.submission)?;
+        let raw = theirs.text(&c.key).unwrap_or_default();
+        if raw == c.was || raw == c.value {
+            return None;
+        }
+        let text = read(theirs, field, language);
+        Some(Finding {
+            mark: mark(FindingKind::Changed, c.submission, &c.key, &format!("{raw}\n{}", c.value)),
+            kind: FindingKind::Changed,
+            submission: c.submission,
+            who: names.of(mine),
+            key: c.key.clone(),
+            label: label(field, language),
+            answer: read(mine, field, language),
+            why: match text.is_empty() {
+                true => "You corrected this. KoboToolbox has no answer now.".into(),
+                false => format!("You corrected this. KoboToolbox has another answer now: “{text}”."),
+            },
+            correctable: false,
+        })
+    };
+    corrections.iter().filter_map(one).collect()
+}
+
+impl From<&Backup> for BackupInfo {
+    fn from(b: &Backup) -> Self {
+        Self {
+            saved_at: b.saved_at.clone(),
+            reports: b.reports.iter().map(|r| r.name.clone()).collect(),
+            corrections: b.corrections.len() as u32,
+        }
     }
 }
 
@@ -943,6 +1454,18 @@ fn read_template(source: &TemplateSource) -> Result<(String, Vec<u8>)> {
 
 fn read_file(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|_| Error::msg("The file could not be opened. It may have been moved or deleted."))
+}
+
+/// A file someone chose the place of. Never half a file there, also when the disk is full.
+fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".part");
+    let part = path.with_file_name(name);
+    let done = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    Ok(done?)
 }
 
 /// Never replaces a file: people fill in the ones they already have.

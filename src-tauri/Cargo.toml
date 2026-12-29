@@ -35,6 +35,8 @@ formualizer = { version = "0.18", default-features = false, features = ["xlsx-re
 regex = "1"
 base64 = "0.22"
 csv = "1"
+# Turns photos the right way up and makes them small enough to send.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 url = "2"
 log = "0.4"
 ts-rs = { version = "12", features = ["serde-compat", "no-serde-warnings"] }

@@ -3,6 +3,8 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import { QueryClient, queryOptions } from "@tanstack/react-query"
 
 import type { Answers } from "./bindings/Answers"
+import type { BackupInfo } from "./bindings/BackupInfo"
+import type { Checked } from "./bindings/Checked"
 import type { Connection } from "./bindings/Connection"
 import type { Design } from "./bindings/Design"
 import type { FileInfo } from "./bindings/FileInfo"
@@ -19,6 +21,7 @@ import type { SharedReport } from "./bindings/SharedReport"
 import type { SheetDesign } from "./bindings/SheetDesign"
 import type { SheetView } from "./bindings/SheetView"
 import type { Status } from "./bindings/Status"
+import type { Submission } from "./bindings/Submission"
 import type { TemplateSource } from "./bindings/TemplateSource"
 
 export type Problem = { kind: "notConnected" | "badToken" | "offline" | "template" | "other"; message: string }
@@ -67,8 +70,16 @@ export const api = {
   suggestSheet: (id: number, sheet: string) => invoke<SheetDesign>("suggest_sheet", { id, sheet }),
   suggestFormat: (id: number, sheet: string, rows: [number, number], col: number, formUid: string, key: string) =>
     invoke<Format>("suggest_format", { id, sheet, rows, col, formUid, key }),
-  runReport: (id: number, saved: boolean, onProgress?: OnProgress) =>
-    invoke<RunResult>("run_report", { id, saved, progress: channel(onProgress) }),
+  /** `checked`: go on although some answers look odd. */
+  runReport: (id: number, how: { saved: boolean; checked: boolean }, onProgress?: OnProgress) =>
+    invoke<RunResult>("run_report", { id, ...how, progress: channel(onProgress) }),
+  acceptFindings: (id: number, marks: string[], on: boolean) => invoke<void>("accept_findings", { id, marks, on }),
+  /** Null takes a correction back. */
+  correctAnswer: (uid: string, id: number, key: string, value: string | null) => invoke<void>("correct_answer", { uid, id, key, value }),
+  leaveOut: (uid: string, id: number, on: boolean) => invoke<void>("leave_out", { uid, id, on }),
+  saveBackup: (path: string) => invoke<BackupInfo>("save_backup", { path }),
+  openBackup: (path: string) => invoke<BackupInfo>("open_backup", { path }),
+  restoreBackup: (path: string) => invoke<BackupInfo>("restore_backup", { path }),
   stopRun: () => invoke<void>("stop_run"),
   openFile: (id: number) => invoke<void>("open_file", { id }),
   showFile: (id: number) => invoke<void>("show_file", { id }),
@@ -89,6 +100,12 @@ export const queries = {
       queryKey: ["form", uid, "answers", language],
       queryFn: () => invoke<Answers>("get_answers", { uid, language }),
     }),
+  submission: (uid: string, id: number, language: number) =>
+    queryOptions({
+      queryKey: ["form", uid, "submission", id, language],
+      queryFn: () => invoke<Submission>("get_submission", { uid, id, language }),
+    }),
+  check: (id: number) => queryOptions({ queryKey: ["check", id], queryFn: () => invoke<Checked>("check_report", { id, progress: channel() }), staleTime: 0 }),
   reports: queryOptions({ queryKey: ["reports"], queryFn: () => invoke<ReportInfo[]>("list_reports") }),
   report: (id: number) => queryOptions({ queryKey: ["report", id], queryFn: () => invoke<Report>("get_report", { id }) }),
   preview: (id: number, design: Design) =>
@@ -109,9 +126,15 @@ export const queryClient = new QueryClient({
   },
 })
 
+/** After answers were corrected or downloaded: everything that shows them. */
+export async function answersChanged(uid: string) {
+  const all = [["form", uid], ["forms"], ["check"], ["preview"]].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+  await Promise.all(all)
+}
+
 /** After files were made or a form was downloaded. */
 export function refreshAfterRun() {
-  for (const queryKey of [["files"], ["reports"], ["forms"], ["form"], ["report"], ["preview"]]) {
+  for (const queryKey of [["files"], ["reports"], ["forms"], ["form"], ["report"], ["preview"], ["check"]]) {
     void queryClient.invalidateQueries({ queryKey })
   }
 }

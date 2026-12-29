@@ -2,4 +2,8 @@
 import type { FileInfo } from "./FileInfo";
 import type { Outcome } from "./Outcome";
 
-export type RunResult = { files: Array<FileInfo>, outcome: Outcome, };
+export type RunResult = { files: Array<FileInfo>, outcome: Outcome, 
+/**
+ * Findings nobody looked at yet. When there are any, no file was made.
+ */
+toCheck: number, };

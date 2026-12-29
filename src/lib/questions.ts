@@ -95,5 +95,6 @@ export const kindNames: Record<FieldKind, string> = {
   dateTime: "Date and time",
   time: "Time",
   location: "Place on the map",
-  media: "Photo or file",
+  photo: "Photo",
+  media: "File",
 }

@@ -54,9 +54,11 @@ type Props = {
   kind: FieldKind
   /** The cell stands for many submissions, so one of their answers has to be chosen. */
   many: boolean
+  /** Nothing else is in the cell. */
+  alone: boolean
 }
 
-export function FormatOptions({ format, onChange, question, kind, many }: Props) {
+export function FormatOptions({ format, onChange, question, kind, many, alone }: Props) {
   const isDate = kind === "date" || kind === "dateTime"
   const isChoice = kind === "selectOne" || kind === "selectMany"
   const isNumber = kind === "number" || kind === "calculated"
@@ -65,6 +67,21 @@ export function FormatOptions({ format, onChange, question, kind, many }: Props)
       {many && (
         <Field label="When there are several submissions, write">
           <Select value={format.pick} onChange={(pick) => onChange({ pick })} options={picks} />
+        </Field>
+      )}
+      {kind === "photo" && (
+        <Field
+          label="Write"
+          help={format.photo ? (alone ? "It is made to fit the cell. Rows of a list get taller for it." : "A photo needs the cell for itself. Next to other things only its file name is written.") : undefined}
+        >
+          <Select
+            value={format.photo ? "photo" : "name"}
+            onChange={(v) => onChange({ photo: v === "photo" })}
+            options={[
+              { value: "photo", label: "The photo" },
+              { value: "name", label: "Its file name" },
+            ]}
+          />
         </Field>
       )}
       {(isDate || (kind === "calculated" && format.date !== "excel")) && (
@@ -87,7 +104,7 @@ export function FormatOptions({ format, onChange, question, kind, many }: Props)
           />
         </Field>
       )}
-      {(!isDate || format.date !== "excel") && kind !== "media" && (
+      {(!isDate || format.date !== "excel") && kind !== "media" && kind !== "photo" && (
         <Field label="Digits">
           <Select value={format.digits} onChange={(d) => onChange({ digits: d })} options={digits} />
         </Field>

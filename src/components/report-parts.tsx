@@ -3,7 +3,7 @@ import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { save } from "@tauri-apps/plugin-dialog"
-import { Copy, PencilLine, Share2, SlidersHorizontal, Trash2 } from "lucide-react"
+import { Copy, ListChecks, PencilLine, Share2, SlidersHorizontal, Trash2 } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -64,6 +64,7 @@ export function useReportActions({ onDeleted }: { onDeleted?: () => void } = {})
   return {
     menuOf: (r) => [
       { label: "Set up", icon: SlidersHorizontal, onClick: () => void navigate({ to: "/reports/$id/design", params: { id: r.id } }) },
+      { label: "Check the answers", icon: ListChecks, onClick: () => void navigate({ to: "/reports/$id/check", params: { id: r.id } }) },
       { label: "Rename", icon: PencilLine, onClick: () => setAsking({ what: "rename", report: r }) },
       { label: "Make a copy", icon: Copy, onClick: () => duplicate.mutate(r) },
       { label: "Share the setup", icon: Share2, onClick: () => setAsking({ what: "share", report: r }) },

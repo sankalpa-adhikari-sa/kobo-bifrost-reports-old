@@ -7,6 +7,7 @@ import { useState } from "react"
 
 import { themes } from "@/components/app-header"
 import { BackgroundSwitch } from "@/components/background-switch"
+import { BackupRows } from "@/components/backup"
 import { Button } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/controls"
 import { Confirm, Dialog } from "@/components/ui/dialog"
@@ -29,6 +30,9 @@ export function SettingsPage() {
         <BackgroundSwitch />
         <Appearance />
         <Updates />
+      </Panel>
+      <Panel title="Backup">
+        <BackupRows />
       </Panel>
     </Page>
   )
@@ -58,14 +62,14 @@ function Connection() {
       {!connection.inPasswordStore && (
         <PanelRow icon={LockOpen} tone="warn" title="Your token is kept in a file" text="This computer has no password store the app can use. Only your user account can read the file." />
       )}
-      <Dialog wide open={asking === "token"} onClose={() => setAsking(null)} title="Connect again" description="With a new token, or to another account.">
+      <Dialog wide open={asking === "token"} onClose={() => setAsking(null)} title="Connect again" description="With a new token, or to another account. Another account removes the downloaded submissions and your corrections from this computer.">
         <ConnectForm server={connection.server} onDone={() => setAsking(null)} />
       </Dialog>
       <Confirm
         open={asking === "disconnect"}
         onClose={() => setAsking(null)}
         title="Disconnect from KoboToolbox?"
-        description="The token and the downloaded submissions are removed from this computer. Your reports and the Excel files you created stay."
+        description="The token, the downloaded submissions and your corrections are removed from this computer. Your reports and the Excel files you created stay. To keep the corrections, save a backup first."
         action="Disconnect"
         pending={disconnect.isPending}
         onConfirm={() => disconnect.mutate()}

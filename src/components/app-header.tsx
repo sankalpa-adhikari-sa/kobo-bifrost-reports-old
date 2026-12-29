@@ -51,6 +51,7 @@ function useCrumbs(): Crumb[] {
   if (path === "/new") crumbs.push({ label: "New report" })
   if (id !== undefined) crumbs.push({ to: "/reports/$id", params: { id }, name: true, label: reports.data?.find((r) => r.id === id)?.name ?? "…" })
   if (path.endsWith("/design")) crumbs.push({ label: "Set up" })
+  if (path.endsWith("/check")) crumbs.push({ label: "Check the answers" })
   if (uid !== undefined) crumbs.push({ name: true, label: forms.data?.find((f) => f.uid === uid)?.name ?? "…" })
   return crumbs
 }

@@ -1,7 +1,9 @@
 //! Fills a made-up office form (fixtures/make.py) and reads it back.
 
 use kobo_excel_builder_lib::kobo::form::FormSchema;
+use kobo_excel_builder_lib::photo::Photo;
 use kobo_excel_builder_lib::report::build::{Built, Outcome, Source, build};
+use kobo_excel_builder_lib::report::check::{Finding, FindingKind, check};
 use kobo_excel_builder_lib::report::model::*;
 use kobo_excel_builder_lib::report::suggest::{find_layout, suggest_sheet};
 use kobo_excel_builder_lib::xlsx::Package;
@@ -26,9 +28,11 @@ fn schema() -> FormSchema {
             {"type": "integer", "name": "marks", "label": ["अङ्क"]},
             {"type": "text", "name": "remarks", "label": ["कैफियत"]},
             {"type": "date", "name": "visit", "label": ["भ्रमण"]},
+            {"type": "image", "name": "photo", "label": ["फोटो"]},
             {"type": "begin_repeat", "name": "member", "label": ["सदस्य"]},
             {"type": "text", "name": "called", "label": ["सदस्यको नाम"]},
             {"type": "integer", "name": "age", "label": ["उमेर"]},
+            {"type": "image", "name": "face", "label": ["अनुहार"]},
             {"type": "end_repeat"},
         ],
         "choices": [
@@ -63,6 +67,10 @@ fn sheets(bytes: &[u8]) -> Vec<SheetView> {
 }
 
 fn run(design: &Design, rows: &[Value]) -> (Vec<Built>, Outcome) {
+    run_with(design, rows, &|_| None)
+}
+
+fn run_with(design: &Design, rows: &[Value], photos: &dyn Fn(&Photo) -> Option<Vec<u8>>) -> (Vec<Built>, Outcome) {
     let schema = schema();
     let mut files = Vec::new();
     let outcome = build(
@@ -74,6 +82,7 @@ fn run(design: &Design, rows: &[Value]) -> (Vec<Built>, Outcome) {
             submissions: rows,
             linked: &[],
             today: "2026-12-29".parse().unwrap(),
+            photos,
         },
         |file, _| {
             files.push(file);
@@ -144,7 +153,7 @@ fn proposes_the_whole_list() {
 #[test]
 fn a_longer_list_moves_everything_under_it() {
     let (files, outcome) = run(&proposed(), &submissions());
-    assert_eq!(outcome, Outcome { used: 5, total: 5, warnings: vec![] });
+    assert_eq!(outcome, Outcome { used: 5, total: 5, ..Default::default() });
     let views = sheets(&files[0].bytes);
     let s = &views[0];
     // Rows 7-11 replace 7-9: what was in row 10 is in 12.
@@ -353,4 +362,153 @@ fn ticks_suit_the_font_of_the_cell() {
     let (files, _) = run(&design, &submissions());
     let sheet = part_text(&files[0].bytes, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains(">Ö</t>") && sheet.contains(">´</t>") && sheet.contains(">✓</t>"));
+}
+
+fn attached(row: &mut Value, name: &str, xpath: &str) {
+    if row["_attachments"].is_null() {
+        row["_attachments"] = json!([]);
+    }
+    row["_attachments"].as_array_mut().unwrap().push(json!({
+        "uid": format!("att-{name}"), "question_xpath": xpath, "mimetype": "image/jpeg", "is_deleted": false,
+        "media_file_basename": name, "download_url": format!("https://x.org/{name}"),
+    }));
+}
+
+fn photo_format() -> Format {
+    Format { photo: true, ..Default::default() }
+}
+
+/// 400 by 300, or upright.
+fn picture(photo: &Photo) -> Option<Vec<u8>> {
+    let (w, h) = if photo.name.starts_with("tall") { (300, 400) } else { (400, 300) };
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30])).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    (!photo.name.starts_with("lost")).then(|| out.into_inner())
+}
+
+#[test]
+fn puts_photos_in_their_cells() {
+    let mut rows = submissions();
+    for (i, name) in ["wide1.jpg", "tall2.jpg", "lost3.jpg", "wide4.jpg"].iter().enumerate() {
+        rows[i]["photo"] = json!(name);
+        attached(&mut rows[i], name, "photo");
+    }
+    // Two members with a photo each, and one that never arrived.
+    rows[0]["member"] =
+        json!([{"member/face": "wideA.jpg"}, {"member/face": "tallB.jpg"}, {"member/face": "never.jpg"}]);
+    attached(&mut rows[0], "wideA.jpg", "member[1]/face");
+    attached(&mut rows[0], "tallB.jpg", "member[2]/face");
+    let mut design = proposed();
+    design.sheets[0].cells.insert("I7".into(), cell(vec![field("photo", photo_format())]));
+    design.sheets[0].cells.insert("C7".into(), cell(vec![field("member/face", photo_format())]));
+    // Next to text there is only room for the name.
+    let text = Part::Text { text: "फोटो: ".into() };
+    design.sheets[0].cells.insert("D7".into(), cell(vec![text, field("photo", photo_format())]));
+    // On a sheet without any drawing, in a cell of its own.
+    let card = SheetDesign {
+        name: "Card".into(),
+        cells: [("B2".to_owned(), cell(vec![field("photo", photo_format())]))].into(),
+        list: None,
+    };
+    design.sheets.push(card);
+    let (files, outcome) = run_with(&design, &rows, &picture);
+    assert_eq!(outcome.missing_photos, 1);
+    let package = Package::open(&files[0].bytes).unwrap();
+    let views = Viewer::new(&package).unwrap().sheets_with_pictures(&package).unwrap();
+    let sheet = &views[0];
+    let mut at: Vec<(u32, u32)> = sheet.pictures.iter().map(|p| (p.row, p.col)).collect();
+    at.sort_unstable();
+    // The template's own green picture went down from row 12 to 14 with the list.
+    assert_eq!(at, [(7, 3), (7, 3), (7, 9), (8, 9), (10, 9), (14, 4)]);
+    assert_eq!((sheet.text(9, 9), sheet.text(7, 9), sheet.text(11, 9)), ("lost3.jpg", "", ""));
+    assert_eq!((sheet.text(7, 4), sheet.text(7, 3)), ("फोटो: wide1.jpg", ""));
+    let height = |r: u32| sheet.rows.iter().find(|x| x.row == r).unwrap().height;
+    assert_eq!((height(7), height(11)), (100.0, 20.0 * 4.0 / 3.0), "only rows with a photo get taller");
+    for p in &sheet.pictures[1..] {
+        let width = sheet.columns[p.col as usize - 1];
+        assert!(p.left >= 0.0 && p.left + p.width <= width + 1.0 && p.top + p.height <= 100.0, "{p:?}");
+        let ratio = p.width / p.height;
+        assert!((ratio - 4.0 / 3.0).abs() < 0.02 || (ratio - 0.75).abs() < 0.02, "{ratio}");
+    }
+    // One submission's photo is written once a sheet, and the workbook still says what everything is.
+    assert_eq!(package.names().filter(|n| n.starts_with("xl/media/photo")).count(), 6);
+    assert_eq!(views.iter().find(|v| v.name == "Card").unwrap().pictures.len(), 1);
+    let types = part_text(&files[0].bytes, "[Content_Types].xml");
+    assert_eq!(types.matches("Extension=\"jpeg\"").count(), 1);
+}
+
+fn found(design: &Design, rows: &[Value]) -> Vec<Finding> {
+    let schema = schema();
+    check(&Source {
+        template: TEMPLATE,
+        report_name: "Office",
+        design,
+        schema: &schema,
+        submissions: rows,
+        linked: &[],
+        today: "2026-12-29".parse().unwrap(),
+        photos: &|_| None,
+    })
+}
+
+#[test]
+fn points_out_what_is_odd() {
+    let names = ["राम", "सीता", "हरि", "गीता", "श्याम", "मीना", "विष्णु", "लक्ष्मी", "गोपाल", "सरिता"];
+    let mut rows: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| submission(i as u32 + 1, n, "water", 1000 + 100 * i as u32, 50))
+        .collect();
+    let mut design = proposed();
+    design.sheets[0].cells.insert("I7".into(), cell(vec![field("visit", Format::default())]));
+    assert!(found(&design, &rows).is_empty(), "{:?}", found(&design, &rows));
+
+    rows[1].as_object_mut().unwrap().remove("who/address");
+    rows[2]["budget"] = json!("150000");
+    rows[3]["visit"] = json!("2083-09-14");
+    // The same person again, typed a little differently.
+    rows[9]["who/name"] = json!(" राम ");
+    rows[9]["who/phone"] = json!("९८४८०२४६०१");
+    let all = found(&design, &rows);
+    let seen: Vec<_> = all.iter().map(|f| (f.kind, f.submission, f.who.as_str())).collect();
+    assert_eq!(seen.len(), 4, "{all:?}");
+    assert!(seen.contains(&(FindingKind::Missing, 2, "सीता")));
+    assert!(seen.contains(&(FindingKind::Number, 3, "हरि")));
+    assert!(seen.contains(&(FindingKind::Date, 4, "गीता")));
+    assert!(seen.contains(&(FindingKind::Duplicate, 10, "राम")));
+    let number = all.iter().find(|f| f.kind == FindingKind::Number).unwrap();
+    assert_eq!((number.label.as_str(), number.answer.as_str()), ("बजेट", "150000"));
+    assert!(number.why.contains("Most are between 1,300 and 1,800"), "{}", number.why);
+
+    // An answer that stays the same keeps its mark, a new one gets another.
+    assert_eq!(found(&design, &rows).iter().find(|f| f.kind == FindingKind::Number).unwrap().mark, number.mark);
+    rows[2]["budget"] = json!("160000");
+    assert_ne!(found(&design, &rows).iter().find(|f| f.kind == FindingKind::Number).unwrap().mark, number.mark);
+
+    // Someone who says what to write without an answer knows that some are missing.
+    let expected = field("who/address", Format { empty: "—".into(), ..Default::default() });
+    let address = design.sheets[0]
+        .cells
+        .iter()
+        .find(|(_, c)| matches!(&c.parts[..], [Part::Field { key, .. }] if key == "who/address"));
+    let address = address.unwrap().0.clone();
+    design.sheets[0].cells.insert(address, cell(vec![expected]));
+    design.sheets[0].list.as_mut().unwrap().newest_per = Some("who/phone".into());
+    let kinds: Vec<_> = found(&design, &rows).iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [FindingKind::Number, FindingKind::Date]);
+
+    // Names that many have: the phone tells them apart, and both together do not happen twice.
+    let common =
+        |i: u32| submission(i, ["राम थापा", "सीता थापा", "हरि थापा", "गीता थापा"][i as usize % 4], "water", i, 50);
+    let mut rows: Vec<Value> = (1..=12).map(common).collect();
+    let twice =
+        |rows: &[Value]| found(&proposed(), rows).into_iter().filter(|f| f.kind == FindingKind::Duplicate).count();
+    rows[10]["who/phone"] = rows[1]["who/phone"].clone();
+    assert_eq!(twice(&rows), 0, "a family's phone");
+    rows[9]["who/phone"] = rows[1]["who/phone"].clone();
+    assert_eq!(twice(&rows), 1);
+
+    // Two that are the same in everything, however few there are.
+    let two = [submission(1, "राम", "water", 1, 1), submission(1, "राम", "water", 1, 1)];
+    assert_eq!(found(&proposed(), &two).iter().map(|f| f.kind).collect::<Vec<_>>(), [FindingKind::Duplicate]);
 }

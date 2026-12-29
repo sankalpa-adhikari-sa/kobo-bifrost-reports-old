@@ -4,4 +4,8 @@ export type Outcome = {
 /**
  * Submissions that matched, over all files.
  */
-used: number, total: number, warnings: Array<string>, };
+used: number, total: number, 
+/**
+ * Photos that are not on this computer; the file has their names instead.
+ */
+missingPhotos: number, warnings: Array<string>, };

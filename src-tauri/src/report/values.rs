@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use super::model::{AreaUnit, DateStyle, Digits, Format, WriteAs};
 use crate::bs_date::{BsDate, to_ascii_digits, to_nepali_digits};
 use crate::kobo::form::{Field, FieldKind, FormSchema, text_of};
+use crate::photo::Photo;
 use crate::xlsx::{CellOut, CellValue};
 
 /// One row to write: a submission, or an entry of a repeating group with its submission's answers.
@@ -120,6 +121,7 @@ pub enum Written {
     Text(String),
     Number(f64),
     Date(NaiveDateTime, bool),
+    Photos(Vec<Photo>),
 }
 
 impl Written {
@@ -131,6 +133,7 @@ impl Written {
             Written::Text(t) => CellValue::Text(t),
             Written::Number(n) => CellValue::Number(n),
             Written::Date(d, with_time) => CellValue::Date { serial: excel_serial(d), with_time },
+            Written::Photos(p) => CellValue::Photos(p),
         };
         CellOut { value, nepali_digits }
     }
@@ -143,6 +146,7 @@ impl Written {
             Written::Number(n) => with_digits(trim_number(n), digits),
             Written::Date(d, true) => with_digits(d.format("%Y-%m-%d %H:%M").to_string(), digits),
             Written::Date(d, false) => with_digits(d.format("%Y-%m-%d").to_string(), digits),
+            Written::Photos(p) => p.into_iter().map(|p| p.name).collect::<Vec<_>>().join(", "),
         }
     }
 }
@@ -223,6 +227,10 @@ pub fn write_answer(record: &Record, key: &str, field: Option<&Field>, format: &
             let point: Vec<&str> = raw.split_whitespace().take(2).collect();
             Written::Text(if raw.contains(';') { raw.clone() } else { with_digits(point.join(", "), format.digits) })
         }
+        FieldKind::Photo | FieldKind::Media => match attachment(record, key, &raw).filter(|_| format.photo) {
+            Some(photo) => Written::Photos(vec![photo]),
+            None => Written::Text(raw),
+        },
         _ => {
             if let Some(text) = format.replace.get(&raw) {
                 return number_or_text(text.clone(), format, true);
@@ -234,6 +242,69 @@ pub fn write_answer(record: &Record, key: &str, field: Option<&Field>, format: &
                 return write_date(date, false, format);
             }
             number_or_text(raw, format, false)
+        }
+    }
+}
+
+/// The picture an answer names, out of the files that came with its submission (or with the one
+/// of a linked form). Nothing when it never arrived at the server.
+pub fn attachment(record: &Record, key: &str, name: &str) -> Option<Photo> {
+    let path = split_link(key).1;
+    let files = || {
+        record
+            .answers
+            .iter()
+            .filter(|(k, _)| split_link(k).1 == "_attachments")
+            .filter_map(|(_, v)| v.as_array())
+            .flatten()
+            .filter(|a| a["mimetype"].as_str().is_some_and(|m| m.starts_with("image/")) && a["is_deleted"] != true)
+            .filter(|a| {
+                let file = a["media_file_basename"].as_str().or_else(|| a["filename"].as_str()?.rsplit('/').next());
+                file == Some(name)
+            })
+    };
+    // `member[2]/photo` for an entry of a repeating group.
+    let asked = |a: &&Value| {
+        let xpath = a["question_xpath"].as_str().unwrap_or_default();
+        let plain: Vec<&str> = xpath.split('/').map(|s| s.split('[').next().unwrap_or(s)).collect();
+        plain.join("/") == path
+    };
+    // A question may have been moved to another group since.
+    let file = files().find(asked).or_else(|| files().next())?;
+    let url = file["download_url"].as_str()?.to_owned();
+    let id = file["uid"].as_str().map(str::to_owned).or_else(|| file["id"].as_i64().map(|i| i.to_string()));
+    Some(Photo {
+        id: id.unwrap_or_else(|| url.split('?').next().unwrap_or(&url).to_owned()),
+        name: name.to_owned(),
+        url,
+        smaller: file["download_large_url"].as_str().map(str::to_owned),
+    })
+}
+
+/// Puts corrected answers in the place of the ones Kobo has: (submission, question, answer), an
+/// empty answer for none.
+pub fn correct(schema: &FormSchema, submissions: &mut [Value], corrections: &[(i64, &str, &str)]) {
+    if corrections.is_empty() {
+        return;
+    }
+    let moved = moved_questions(schema, submissions);
+    let mut by_submission: HashMap<i64, Vec<(&str, &str)>> = HashMap::new();
+    for (id, key, value) in corrections {
+        by_submission.entry(*id).or_default().push((key, value));
+    }
+    for submission in submissions {
+        let Some(mine) = submission["_id"].as_i64().and_then(|id| by_submission.get(&id)) else { continue };
+        let Some(answers) = submission.as_object_mut() else { continue };
+        for (key, value) in mine {
+            // Under the path it was sent with, so it still counts as a moved question.
+            let old =
+                moved.iter().find(|(old, now)| now == key && answers.contains_key(*old)).map(|(old, _)| old.as_str());
+            let place = if answers.contains_key(*key) { key } else { old.unwrap_or(key) };
+            if value.is_empty() {
+                answers.remove(place);
+            } else {
+                answers.insert(place.to_owned(), Value::String((*value).to_owned()));
+            }
         }
     }
 }
@@ -391,6 +462,8 @@ mod tests {
                 .map(|(n, l)| Choice { name: (*n).into(), labels: vec![Some((*l).into())] })
                 .collect(),
             choice_file: None,
+            required: false,
+            conditional: false,
         }
     }
 

@@ -167,6 +167,7 @@ fn is_yes_no(field: &Field) -> bool {
 
 /// How to write a question in a column, judging by the old entries in it.
 pub fn format_for(field: Option<&Field>, sheet: &SheetView, row: u32, last: u32, col: u32) -> Format {
+    // Where the old entries have words, such as "attached", the column is not for the photo itself.
     let mut format = Format::default();
     let old: Vec<&CellView> = sheet
         .rows
@@ -183,6 +184,7 @@ pub fn format_for(field: Option<&Field>, sheet: &SheetView, row: u32, last: u32,
             format.replace.insert(c.name.clone(), (if yes { "✓" } else { "✗" }).to_owned());
         }
     }
+    format.photo = samples.is_empty() && field.is_some_and(|f| f.kind == FieldKind::Photo);
     let nepali = samples.iter().filter(|t| t.chars().any(|c| ('०'..='९').contains(&c))).count();
     if nepali * 2 > samples.len() {
         format.digits = Digits::Nepali;
@@ -341,6 +343,7 @@ mod tests {
             columns: vec![60.0; columns],
             styles: vec![CellStyle::default()],
             total_rows: rows.last().map_or(0, |r| r.0),
+            pictures: vec![],
             rows: rows
                 .iter()
                 .map(|(row, cells)| RowView {
@@ -418,6 +421,8 @@ mod tests {
             repeat: None,
             choices: vec![],
             choice_file: None,
+            required: false,
+            conditional: false,
         };
         let citizenship = field("d_citizenship", Some("प्रस्तावक को नागरिकता प्रतिलिपि"));
         assert!(similarity("प्रस्तावकको नागरिकता प्रतिलिपी ", &citizenship) > 0.9);
@@ -437,6 +442,8 @@ mod tests {
             repeat: None,
             choices: vec![],
             choice_file: None,
+            required: false,
+            conditional: false,
         };
         for title in ["Name", "नाम थर"] {
             assert!(similarity(title, &field("applicant_name")) > similarity(title, &field("program_name")), "{title}");

@@ -141,6 +141,54 @@ impl Package {
             .collect())
     }
 
+    /// Points `part` at another part, by its full name, and returns the id of the link.
+    pub fn add_relationship(&mut self, part: &str, kind: &str, target: &str) -> Result<String> {
+        const LIST: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+        const KIND: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+        let rels = if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") };
+        if self.get(&rels).is_none() {
+            self.set(&rels, Document::new(Element::new("Relationships").with_attr("xmlns", LIST)).to_bytes());
+        }
+        let mut link = String::new();
+        self.edit(&rels, |root| {
+            let taken = |id: &str| root.elements().any(|e| e.attr("Id") == Some(id));
+            link = (1..).map(|n| format!("rId{n}")).find(|id| !taken(id)).unwrap_or_default();
+            let new = root
+                .sibling("Relationship")
+                .with_attr("Id", link.as_str())
+                .with_attr("Type", format!("{KIND}/{kind}"))
+                .with_attr("Target", format!("/{target}"));
+            root.children.push(super::dom::Node::Element(new));
+        })?;
+        Ok(link)
+    }
+
+    /// A name for a new part that is not taken: `xl/media/photo` gives `xl/media/photo1.png`.
+    pub fn free_name(&self, start: &str, ending: &str) -> String {
+        (1..).map(|n| format!("{start}{n}.{ending}")).find(|n| self.get(n).is_none()).unwrap_or_default()
+    }
+
+    /// Says what one part is.
+    pub fn set_type(&mut self, part: &str, kind: &str) -> Result<()> {
+        self.edit("[Content_Types].xml", |root| {
+            let new = root.sibling("Override").with_attr("PartName", format!("/{part}")).with_attr("ContentType", kind);
+            root.children.push(super::dom::Node::Element(new));
+        })
+    }
+
+    /// Says what parts with an ending are, unless the file already does.
+    pub fn set_default_type(&mut self, ending: &str, kind: &str) -> Result<()> {
+        self.edit("[Content_Types].xml", |root| {
+            let known =
+                |e: &Element| e.is("Default") && e.attr("Extension").is_some_and(|x| x.eq_ignore_ascii_case(ending));
+            if !root.elements().any(known) {
+                let new = root.sibling("Default").with_attr("Extension", ending).with_attr("ContentType", kind);
+                root.children.insert(0, super::dom::Node::Element(new));
+            }
+        })
+    }
+
     pub fn sheets(&self) -> Result<Vec<SheetEntry>> {
         let path = self.workbook_path()?;
         let rels = self.relationships(&path)?;

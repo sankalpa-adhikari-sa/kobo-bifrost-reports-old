@@ -26,9 +26,8 @@ createRoot(document.getElementById("root") as HTMLElement).render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delay={400}>
         <ToastProvider>
-          <RunProvider>
-            <RouterProvider router={router} />
-          </RunProvider>
+          {/* Inside the router, because its dialogs lead to other pages. */}
+          <RouterProvider router={router} InnerWrap={RunProvider} />
         </ToastProvider>
       </TooltipProvider>
     </QueryClientProvider>

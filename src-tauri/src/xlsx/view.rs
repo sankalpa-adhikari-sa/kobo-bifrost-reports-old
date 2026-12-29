@@ -28,6 +28,23 @@ pub struct SheetView {
     pub styles: Vec<CellStyle>,
     /// Rows that exist in the file; more than `rows` when the sheet is long.
     pub total_rows: u32,
+    /// Photos over its cells; only read for the result of a report.
+    pub pictures: Vec<PictureView>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PictureView {
+    /// The cell it starts in, and how far into it, in pixels.
+    pub row: u32,
+    pub col: u32,
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+    /// A `data:` address.
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -105,6 +122,15 @@ impl Viewer {
             .collect()
     }
 
+    /// The sheets with the photos the app put on them.
+    pub fn sheets_with_pictures(&self, package: &Package) -> Result<Vec<SheetView>> {
+        let mut views = self.sheets(package)?;
+        for (view, entry) in views.iter_mut().zip(package.sheets()?) {
+            view.pictures = pictures(package, &entry.path)?;
+        }
+        Ok(views)
+    }
+
     fn sheet(&self, root: &Element, name: String, hidden: bool) -> SheetView {
         let widths = Widths::read(root);
         let default_height =
@@ -171,6 +197,7 @@ impl Viewer {
             rows,
             styles,
             total_rows: last_row,
+            pictures: vec![],
         }
     }
 
@@ -280,6 +307,38 @@ impl Viewer {
             _ => None,
         }
     }
+}
+
+/// Pictures anchored to one cell, as the app makes them (pictures.rs).
+fn pictures(package: &Package, sheet: &str) -> Result<Vec<PictureView>> {
+    use base64::Engine;
+    let Some(drawing) = package.relationships(sheet)?.into_iter().find(|r| r.kind == "drawing") else {
+        return Ok(vec![]);
+    };
+    if package.get(&drawing.target).is_none() {
+        return Ok(vec![]);
+    }
+    let links = package.relationships(&drawing.target)?;
+    let root = package.document(&drawing.target)?.root;
+    let one = |anchor: &Element| -> Option<PictureView> {
+        let pixels = |text: &str| text.trim().parse::<f64>().ok().map(|n| n / 9525.0);
+        let from = anchor.child("from")?;
+        let at = |name| from.child(name).map(|e| e.text());
+        let size = anchor.child("ext")?;
+        let link = anchor.child("pic")?.child("blipFill")?.child("blip")?.attr_local("embed")?.to_owned();
+        let bytes = package.get(&links.iter().find(|l| l.id == link)?.target)?;
+        let kind = crate::photo::extension(bytes);
+        Some(PictureView {
+            row: at("row")?.trim().parse::<u32>().ok()? + 1,
+            col: at("col")?.trim().parse::<u32>().ok()? + 1,
+            left: pixels(&at("colOff")?)?,
+            top: pixels(&at("rowOff")?)?,
+            width: pixels(size.attr("cx")?)?,
+            height: pixels(size.attr("cy")?)?,
+            source: format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)),
+        })
+    };
+    Ok(root.elements().filter(|e| e.is("oneCellAnchor")).filter_map(one).filter(|p| p.row <= MAX_ROWS).collect())
 }
 
 fn rich_text(e: &Element) -> String {

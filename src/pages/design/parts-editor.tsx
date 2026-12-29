@@ -57,6 +57,7 @@ export function PartsEditor({ parts, onChange, many, autos }: Props) {
               list={list}
               part={part}
               many={many}
+              alone={parts.length === 1}
               open={open === i}
               onOpen={() => setOpen(open === i ? null : i)}
               onChange={(p, tag) => set(i, p, tag)}
@@ -105,6 +106,8 @@ type RowProps = {
   list: string
   part: Part
   many: boolean
+  /** Nothing else is in the cell. */
+  alone: boolean
   open: boolean
   onOpen: () => void
   onChange: (part: Part, tag?: string) => void
@@ -112,7 +115,7 @@ type RowProps = {
   onMove: (from: number, to: (parts: Part[]) => Part[]) => void
 }
 
-function PartRow({ index, list, part, many, open, onOpen, onChange, onRemove, onMove }: RowProps) {
+function PartRow({ index, list, part, many, alone, open, onOpen, onChange, onRemove, onMove }: RowProps) {
   const { catalog, design } = useEditor()
   const row = useRef<HTMLLIElement>(null)
   const grip = useRef<HTMLSpanElement>(null)
@@ -173,6 +176,7 @@ function PartRow({ index, list, part, many, open, onOpen, onChange, onRemove, on
             format={part.format}
             onChange={setFormat}
             question={question}
+            alone={alone}
             kind={question?.field.kind ?? (part.kind === "auto" ? "date" : "text")}
             many={
               many &&

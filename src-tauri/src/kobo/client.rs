@@ -8,9 +8,13 @@ use serde_json::Value;
 use url::Url;
 
 use crate::error::{Error, Result};
+use crate::photo::Photo;
 
 /// Kobo gives at most this many submissions at a time.
 const PAGE: usize = 1000;
+/// Above this the server's own smaller copy of a photo is downloaded.
+const LARGE_PHOTO: u64 = 1_500_000;
+const LARGEST_PHOTO: u64 = 40_000_000;
 
 #[derive(Clone)]
 pub struct Kobo {
@@ -68,7 +72,7 @@ impl Kobo {
         &self.server
     }
 
-    async fn send(&self, url: Url, query: &[(&str, String)]) -> Result<Response> {
+    async fn send(&self, url: Url, query: &[(&str, String)], accept: &'static str) -> Result<Response> {
         let host = url.host_str().unwrap_or_default().to_owned();
         let mut last = None;
         // Connections drop often where this is used: try again before giving up.
@@ -81,7 +85,7 @@ impl Kobo {
                 .get(url.clone())
                 .query(query)
                 .header(header::AUTHORIZATION, format!("Token {}", self.token))
-                .header(header::ACCEPT, "application/json")
+                .header(header::ACCEPT, accept)
                 .send()
                 .await;
             match sent {
@@ -104,7 +108,7 @@ impl Kobo {
         let mut query = query.to_vec();
         query.push(("format", "json".into()));
         let body = self
-            .send(url, &query)
+            .send(url, &query, "application/json")
             .await?
             .text()
             .await
@@ -164,12 +168,42 @@ impl Kobo {
             .collect())
     }
 
-    pub async fn file_text(&self, address: &str) -> Result<String> {
+    /// The token goes along, so only to the server it is for.
+    fn own(&self, address: &str) -> Result<Url> {
         let url = Url::parse(address).map_err(Error::other)?;
-        if url.origin() != self.server.origin() {
-            return Err(Error::msg("The form's file is on another server."));
+        if url.origin() == self.server.origin() {
+            return Ok(url);
         }
-        self.send(url, &[]).await?.text().await.map_err(|e| Error::Offline(e.without_url().to_string()))
+        // An office's own server may call itself by another name than the one people use (`http`, an inner address).
+        let at = url.path().find("/api/v2/").ok_or_else(|| Error::msg("The file is on another server."))?;
+        let mut mine = self.server.join(&url.path()[at..]).map_err(Error::other)?;
+        mine.set_query(url.query());
+        Ok(mine)
+    }
+
+    pub async fn photo(&self, photo: &Photo) -> Result<Vec<u8>> {
+        let mut answer = self.send(self.own(&photo.url)?, &[], "*/*").await?;
+        // Its own photo knows which way up it is, so the smaller one is only for slow connections.
+        if answer.content_length().is_none_or(|n| n > LARGE_PHOTO)
+            && let Some(smaller) = &photo.smaller
+        {
+            drop(answer);
+            answer = self.send(self.own(smaller)?, &[], "*/*").await?;
+        }
+        let lost = |_| Error::Offline("The connection was lost while downloading the photos. Try again.".into());
+        let mut bytes = Vec::new();
+        while let Some(part) = answer.chunk().await.map_err(lost)? {
+            bytes.extend(part);
+            if bytes.len() as u64 > LARGEST_PHOTO {
+                return Err(Error::msg("The photo is too large."));
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub async fn file_text(&self, address: &str) -> Result<String> {
+        let url = self.own(address)?;
+        self.send(url, &[], "*/*").await?.text().await.map_err(|e| Error::Offline(e.without_url().to_string()))
     }
 
     /// All submissions, oldest first. `progress` gets how many have arrived and how many there are.
@@ -245,5 +279,18 @@ mod tests {
         assert!(safe("../me").is_err());
         assert!(Kobo::new("eu.kobotoolbox.org", " \n").is_err());
         assert!(Kobo::new("eu.kobotoolbox.org", "ab\ncd").is_err());
+    }
+
+    #[test]
+    fn files_only_come_from_the_chosen_server() {
+        let kobo = Kobo::new("eu.kobotoolbox.org", "abc").unwrap();
+        let own = |address: &str| kobo.own(address).map(String::from).ok();
+        let photo = "https://eu.kobotoolbox.org/api/v2/assets/a/data/1/attachments/att1/?x=1";
+        for server in ["https://eu.kobotoolbox.org", "http://eu.kobotoolbox.org", "http://10.0.0.7:8080/kf"] {
+            let address = photo.replace("https://eu.kobotoolbox.org", server);
+            assert_eq!(own(&address).as_deref(), Some(photo));
+        }
+        assert_eq!(own("https://example.org/media/photo.jpg"), None);
+        assert_eq!(own("photo.jpg"), None);
     }
 }
