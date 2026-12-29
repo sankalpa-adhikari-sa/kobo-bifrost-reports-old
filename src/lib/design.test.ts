@@ -125,7 +125,13 @@ describe("groups", () => {
     expect(cells.A6?.parts).toEqual([textPart("("), autoPart("groupLetter"), textPart(") "), fieldPart("programme")])
   })
 
+  it("knows letters of both scripts", () => {
+    expect(grouped("A. Irrigation").cells.A6?.parts).toEqual([autoPart("groupLatin"), textPart(". "), fieldPart("programme")])
+    expect(grouped("(B) Seeds").cells.A6?.parts).toEqual([textPart("("), autoPart("groupLatin"), textPart(") "), fieldPart("programme")])
+  })
+
   it("does not take the first letter of a word for a group letter", () => {
+    expect(grouped("A farmer").cells.A6?.parts).toEqual([fieldPart("programme")])
     expect(grouped("कार्यक्रम").cells.A6?.parts).toEqual([fieldPart("programme")])
   })
 })
@@ -172,7 +178,7 @@ describe("Word files", () => {
     footer: [],
     pictures: [],
     width: 600,
-    nepali: true,
+    writing: { digits: "nepali", date: "bsFull", month: "bsMonth", year: "bsYear", money: "money", words: "words", and: " तथा " },
     blanks: [
       blank("मिति", "मिति"),
       blank("कुल लागत", "कुल लागत"),
@@ -210,7 +216,12 @@ describe("Word files", () => {
     expect(format("कुल लागत", "number")).toEqual({ digits: "nepali", writeAs: "money", pick: "sum" })
     expect(format("कार्यक्रम|नाम|नाम", "text", true)).toEqual({ digits: "nepali" })
     expect(format("picture|picture", "photo")).toEqual({ photo: true })
-    expect(blankFormat({ ...letter, nepali: false }, blank("start date", "start date"), question("x", "date"), false)).toEqual({ date: "dayFirst", pick: "smallest" })
+    const elsewhere: WordView = { ...letter, writing: { digits: "asIs", date: "dayFirst", month: "month", year: "year", money: "moneyThousands", words: "wordsEnglish", and: " and " } }
+    const english = (name: string, kind: Question["field"]["kind"]) => blankFormat(elsewhere, blank(name, name), question("x", kind), false)
+    expect(english("start date", "date")).toEqual({ digits: "asIs", date: "dayFirst", pick: "smallest" })
+    expect(english("Month", "date")).toMatchObject({ date: "month" })
+    expect(english("Cost in words", "number")).toMatchObject({ writeAs: "wordsEnglish" })
+    expect(english("Items", "text")).toEqual({ digits: "asIs", pick: "all", lastSeparator: " and " })
   })
 
   it("calculates with the blanks around", () => {

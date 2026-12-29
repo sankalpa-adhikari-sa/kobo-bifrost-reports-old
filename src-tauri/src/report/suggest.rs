@@ -153,9 +153,25 @@ pub fn suggest_cells(sheet: &SheetView, layout: &Layout, schema: &FormSchema) ->
     out
 }
 
-const YES: &[&str] = &["yes", "y", "1", "true", "ok", "cha", "ho", "छ", "हो", "available", "present"];
-const NO: &[&str] =
-    &["no", "n", "0", "false", "na", "n_a", "not_applicable", "chaina", "hoina", "छैन", "होइन", "absent"];
+const YES: &[&str] =
+    &["yes", "y", "1", "true", "ok", "cha", "ho", "छ", "हो", "available", "present", "oui", "si", "sí", "sim"];
+const NO: &[&str] = &[
+    "no",
+    "n",
+    "0",
+    "false",
+    "na",
+    "n_a",
+    "not_applicable",
+    "chaina",
+    "hoina",
+    "छैन",
+    "होइन",
+    "absent",
+    "non",
+    "nao",
+    "não",
+];
 
 /// Whether a question is answered with yes or no (or "not applicable").
 fn is_yes_no(field: &Field) -> bool {
@@ -390,7 +406,7 @@ mod tests {
     fn finds_a_list_with_numbered_columns_and_old_entries() {
         let s = sheet(
             &[
-                (1, &[(1, "कृषि ज्ञान केन्द्र", Some((5, 1)))]),
+                (1, &[(1, "नमुना कार्यालय", Some((5, 1)))]),
                 (4, &[(1, "कार्यक्रम", Some((2, 1))), (4, "मिति", None)]),
                 (6, &[(1, "क्र.सं.", None), (2, "नाम", None), (3, "ठेगाना", None), (4, "फोन", None), (5, "कैफियत", None)]),
                 (7, &[(1, "1", None), (2, "2", None), (3, "3", None), (4, "4", None), (5, "5", None)]),

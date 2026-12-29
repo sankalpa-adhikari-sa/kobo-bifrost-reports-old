@@ -11,12 +11,13 @@ use serde::Serialize;
 use serde_json::Value as Json;
 use ts_rs::TS;
 
-use super::amounts::{calculate, is_amount, money, read_number};
+use super::amounts::{calculate, is_amount, money, money_in_thousands, read_number};
 use super::build::{Context, Scope, Source, entries_of};
 use super::check::Names;
 use super::facts::{Facts, facts};
 use super::model::{Auto, CellContent, Digits, Each, Format, Part as Piece, PartDesign, Split, WordDesign, WriteAs};
 use super::values::{Record, Written, as_amount, parse_date, rounded};
+use super::writing::Writing;
 use crate::docx::{Answers, Blank, Copies, Part, Place, Template, Value, fill};
 use crate::error::Result;
 use crate::kobo::form::FieldKind;
@@ -190,7 +191,7 @@ pub fn behind(source: &Source, design: &WordDesign, path: &str) -> Result<Option
         let all = about.around.is_none() && mine.len() > 1;
         let everybody: Vec<Record> = if all { wanted.iter().map(|r| (*r).clone()).collect() } else { vec![] };
         let records = if all { &everybody } else { about.records.as_ref() };
-        let facts = facts(&ctx, records, template.is_nepali());
+        let facts = facts(&ctx, records, &Writing::of(&template, source.nepal));
         return Ok(Some(Behind { ask, facts, document: template.words(), others }));
     }
     Ok(None)
@@ -255,6 +256,7 @@ struct Writer<'a> {
     ctx: &'a Context<'a>,
     template: &'a Template,
     design: &'a WordDesign,
+    writing: Writing,
     names: Names,
     /// What the names of everything written for this file only start with.
     file: String,
@@ -286,6 +288,7 @@ impl<'a> Writer<'a> {
             ctx,
             template,
             design,
+            writing: Writing::of(template, ctx.source.nepal),
             names,
             file,
             asks: vec![],
@@ -450,8 +453,9 @@ impl<'a> Writer<'a> {
             return text.to_owned();
         }
         let amount = is_amount(&blank.name) && text.chars().all(|c| c.is_numeric() || " .,".contains(c));
-        let text = read_number(text).filter(|_| amount).map_or_else(|| text.to_owned(), money);
-        if self.template.is_nepali() { Digits::Nepali.write(text) } else { text }
+        let grouped = if self.writing.money == WriteAs::Money { money } else { money_in_thousands };
+        let text = read_number(text).filter(|_| amount).map_or_else(|| text.to_owned(), grouped);
+        self.writing.digits.write(text)
     }
 
     /// `1, 4, 5`, with the number of the table when there are several: `3.1: 1, 4; 3.3: 2`.

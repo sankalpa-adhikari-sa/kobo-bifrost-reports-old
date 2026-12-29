@@ -11,7 +11,7 @@ import type { BlankView } from "@/lib/bindings/BlankView"
 import type { Each } from "@/lib/bindings/Each"
 import type { PartDesign } from "@/lib/bindings/PartDesign"
 import type { PartView } from "@/lib/bindings/PartView"
-import { blankFormat, fieldPart, isOne, isSimple, partDesign, setBlank, setPart, setWord, sumNames } from "@/lib/design"
+import { blankFormat, fieldPart, isOne, isSimple, partDesign, setBlank, setPart, setWord, sumNames, usualFormat } from "@/lib/design"
 import { plural } from "@/lib/format"
 import type { Question } from "@/lib/questions"
 import { colors, font, space } from "@/styles/tokens.stylex"
@@ -88,7 +88,7 @@ function BlankSettings({ blank }: { blank: BlankView }) {
           usual={(part) => {
             if (part.kind === "text") return part
             const question = part.kind === "field" ? catalog.byKey.get(part.key) : undefined
-            const format = question ? blankFormat(view, blank, question, one) : view.nepali ? { digits: "nepali" as const, date: "bsFull" as const } : { date: "dayFirst" as const }
+            const format = question ? blankFormat(view, blank, question, one) : usualFormat(view, part.kind)
             return { ...part, format: { ...part.format, ...format } }
           }}
           onChange={set}
@@ -138,7 +138,7 @@ function PartSettings({ part }: { part: PartView }) {
           onChange={(value) => set({ each: choose(value), mostFirst: value === "value" })}
           options={[
             { value: "submission", label: "Every submission" },
-            { value: "value", label: "Every different answer to…", hint: "For example every programme or ward" },
+            { value: "value", label: "Every different answer to…", hint: "For example every project or district" },
             ...repeats,
             ...(isSimple(view, part.id) ? [{ value: "written", label: "As often as I say", hint: `You write the ${what} yourself` }] : []),
             { value: "asIs", label: "Leave it as it is", hint: "To finish in Word" },

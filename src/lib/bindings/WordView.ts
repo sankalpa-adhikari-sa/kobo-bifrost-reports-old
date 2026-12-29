@@ -2,6 +2,7 @@
 import type { BlankView } from "./BlankView";
 import type { Block } from "./Block";
 import type { PartView } from "./PartView";
+import type { Writing } from "./Writing";
 
 export type WordView = { header: Array<Block>, body: Array<Block>, footer: Array<Block>, blanks: Array<BlankView>, parts: Array<PartView>, 
 /**
@@ -13,6 +14,6 @@ pictures: Array<string>,
  */
 width: number, 
 /**
- * Written in Nepali, with Nepali digits and dates.
+ * How it usually writes dates and numbers.
  */
-nepali: boolean, };
+writing: Writing, };

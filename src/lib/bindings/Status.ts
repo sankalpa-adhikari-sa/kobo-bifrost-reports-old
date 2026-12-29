@@ -8,6 +8,10 @@ export type Status = { connection: Connection | null, outputFolder: string,
  */
 background: boolean, 
 /**
+ * Whether Nepali dates, amounts and units are offered and used.
+ */
+nepal: boolean, 
+/**
  * None while help from Claude is off.
  */
 claude: ClaudeKey | null, };

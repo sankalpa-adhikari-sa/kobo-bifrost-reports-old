@@ -3,7 +3,7 @@ import * as stylex from "@stylexjs/stylex"
 
 import type { CellContent } from "@/lib/bindings/CellContent"
 import type { Part } from "@/lib/bindings/Part"
-import { autoNames } from "@/lib/design"
+import { autoNames, isInWords } from "@/lib/design"
 import { type Catalog, readableName } from "@/lib/questions"
 import { radius } from "@/styles/tokens.stylex"
 
@@ -12,7 +12,7 @@ import { useDrag } from "./drag"
 export function partName(part: Part, catalog: Catalog): string {
   if (part.kind === "text") return part.text
   if (part.kind === "auto") return autoNames[part.what].label
-  if (part.kind === "sum") return part.formula ? `${part.formula}${part.format.writeAs === "words" ? " in words" : ""}` : "Calculation"
+  if (part.kind === "sum") return part.formula ? `${part.formula}${isInWords(part.format.writeAs) ? " in words" : ""}` : "Calculation"
   return catalog.byKey.get(part.key)?.label ?? readableName(part.key.split("/").at(-1) ?? part.key)
 }
 

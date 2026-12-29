@@ -99,6 +99,7 @@ pub fn run() {
             commands::draft,
             commands::read_papers,
             commands::set_output_folder,
+            commands::set_nepal,
             commands::set_background,
             commands::open_output_folder,
             commands::list_forms,

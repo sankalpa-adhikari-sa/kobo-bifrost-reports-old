@@ -63,6 +63,8 @@ pub struct Status {
     pub output_folder: String,
     /// Goes on working by the clock when its window is closed.
     pub background: bool,
+    /// Whether Nepali dates, amounts and units are offered and used.
+    pub nepal: bool,
     /// None while help from Claude is off.
     pub claude: Option<ClaudeKey>,
 }
@@ -411,8 +413,17 @@ impl Core {
             connection: self.connection()?,
             output_folder: self.output_folder()?.to_string_lossy().into_owned(),
             background: self.background(),
+            nepal: self.nepal(),
             claude: self.claude_key()?,
         })
+    }
+
+    pub fn nepal(&self) -> bool {
+        is_nepal(&self.db()).unwrap_or(false)
+    }
+
+    pub fn set_nepal(&self, on: bool) -> Result<()> {
+        self.db().set_setting("nepal", Some(if on { "yes" } else { "no" }))
     }
 
     pub fn background(&self) -> bool {
@@ -813,7 +824,7 @@ impl Core {
 
     /// Reads a chosen file and makes sure it can be used, without keeping it.
     pub fn inspect(&self, source: &TemplateSource) -> Result<()> {
-        look_at(&read_template(source)?.1).map(|_| ())
+        look_at(&read_template(source)?.1, self.nepal()).map(|_| ())
     }
 
     pub async fn create_report(
@@ -825,7 +836,7 @@ impl Core {
     ) -> Result<i64> {
         let name = checked_name(name)?;
         let (template_name, bytes) = read_template(source)?;
-        let (sheets, word) = look_at(&bytes)?;
+        let (sheets, word) = look_at(&bytes, self.nepal())?;
         let schema = self.form(form_uid, false, progress).await?.schema;
         let mut design = Design {
             language: default_language(&schema),
@@ -839,7 +850,7 @@ impl Core {
             let (schema, rows) = load(&self.db(), form_uid)?;
             let recent = records(&schema, &rows[rows.len().saturating_sub(200)..]);
             let template = Template::open(&bytes)?;
-            let mut word = suggest_word(&template, &schema, &recent);
+            let mut word = suggest_word(&template, &schema, &recent, self.nepal());
             // A letter to somebody is made for everybody, with their name on the file.
             if let Some(person) = one_person(&template, &word) {
                 let mut others = self.db().reports()?;
@@ -876,7 +887,7 @@ impl Core {
             let db = self.db();
             (people::whole_report(&db, id, false)?, db.template(id)?)
         };
-        let (sheets, word) = look_at(&template)?;
+        let (sheets, word) = look_at(&template, self.nepal())?;
         let layouts = sheets.iter().map(find_layout).collect();
         Ok(Report { info: (&row).into(), design: row.design, sheets, layouts, word })
     }
@@ -898,7 +909,7 @@ impl Core {
 
     pub fn replace_template(&self, id: i64, source: &TemplateSource) -> Result<()> {
         let (name, bytes) = read_template(source)?;
-        look_at(&bytes)?;
+        look_at(&bytes, self.nepal())?;
         fits(&bytes, &self.db().report(id)?.design)?;
         self.db().set_template(id, &name, &bytes)
     }
@@ -1088,7 +1099,7 @@ impl Core {
         let main = wanted(uids[0])?;
         let linked = uids[1..].iter().map(|u| wanted(u)).collect::<Result<Vec<_>>>()?;
         let forms = uids.iter().map(|u| (*u).to_owned()).collect();
-        Ok(Gathered { template: db.template(row.id)?, main, linked, forms })
+        Ok(Gathered { template: db.template(row.id)?, main, linked, forms, nepal: is_nepal(&db)? })
     }
 
     /// Finds photos that were downloaded before.
@@ -1361,6 +1372,7 @@ struct Gathered {
     linked: Vec<(FormSchema, Vec<Value>)>,
     /// Their ids: the report's own form, then the linked ones.
     forms: Vec<String>,
+    nepal: bool,
 }
 
 type FindPhoto<'a> = &'a dyn Fn(&Photo) -> Option<Vec<u8>>;
@@ -1375,6 +1387,7 @@ impl Gathered {
             submissions: &self.main.1,
             linked: &self.linked,
             today: Local::now().date_naive(),
+            nepal: self.nepal,
             photos,
         }
     }
@@ -1604,8 +1617,14 @@ fn read_template(source: &TemplateSource) -> Result<(String, Vec<u8>)> {
     }
 }
 
+/// What someone chose, else what the clock says: no other country is 5:45 ahead.
+fn is_nepal(db: &Db) -> Result<bool> {
+    let here = || Local::now().offset().local_minus_utc() == (5 * 60 + 45) * 60;
+    Ok(db.setting("nepal")?.map_or_else(here, |s| s == "yes"))
+}
+
 /// What the page draws of a template: the sheets of an Excel file, or a Word file.
-fn look_at(template: &[u8]) -> Result<(Vec<SheetView>, Option<WordView>)> {
+fn look_at(template: &[u8], nepal: bool) -> Result<(Vec<SheetView>, Option<WordView>)> {
     let package = Package::open(template)?;
     if !package.is_word() {
         return Ok((Viewer::new(&package)?.sheets(&package)?, None));
@@ -1614,7 +1633,7 @@ fn look_at(template: &[u8]) -> Result<(Vec<SheetView>, Option<WordView>)> {
     if template.blanks.iter().all(|b| b.picture) {
         return Err(Error::NoBlanks);
     }
-    Ok((vec![], Some(view_template(&template)?)))
+    Ok((vec![], Some(view_template(&template, nepal)?)))
 }
 
 /// A design for the blanks of a Word file cannot fill an Excel file, nor the other way round.

@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::amounts::{is_amount, names_in};
 use super::model::{
-    Auto, CellContent, DateStyle, Digits, Each, Filter, FilterOp, Format, Part as Piece, PartDesign, Pick, Sort,
-    WordDesign, WriteAs,
+    Auto, CellContent, DateStyle, Each, Filter, FilterOp, Format, Part as Piece, PartDesign, Pick, Sort, WordDesign,
+    WriteAs,
 };
 use super::suggest::{alike, has_word, is_serial, similarity, simplified};
 use super::values::Record;
+use super::writing::Writing;
 use crate::docx::{Blank, Part, Template};
 use crate::kobo::form::{Field, FieldKind, FormSchema};
 
@@ -28,13 +29,73 @@ const MONTH: &[&str] = &["महिना", "month"];
 const YEAR: &[&str] = &["आ.व.", "आर्थिक वर्ष", "fiscal year", "financial year"];
 const PLACES: &[&str] = &["अनुगमन क्षेत्र", "को क्षेत्र", "monitoring area", "project area", "places"];
 const HOW_MANY: &[&str] = &["संख्या", "सङ्ख्या", "number of", "how many", "count"];
-const PEOPLE: &[&str] = &["मागकर्ता", "आवेदक", "निवेदक", "लाभग्राही", "applicant", "farmer", "beneficiar", "participant"];
+const PEOPLE: &[&str] = &[
+    "मागकर्ता",
+    "आवेदक",
+    "निवेदक",
+    "लाभग्राही",
+    "applicant",
+    "farmer",
+    "beneficiar",
+    "participant",
+    "respondent",
+    "household",
+    "patient",
+    "student",
+];
+/// What forms call the name of the one they are about, the likeliest first.
+const NAMES: &[&str] = &[
+    "applicant_name",
+    "farmer_name",
+    "beneficiary_name",
+    "participant_name",
+    "respondent_name",
+    "household_head_name",
+    "head_of_household",
+    "patient_name",
+    "student_name",
+    "member_name",
+    "client_name",
+    "full_name",
+    "name",
+    "nom_complet",
+    "nom",
+    "nombre_completo",
+    "nombre",
+    "nome_completo",
+    "nome",
+];
+const AREAS: &[&str] = &[
+    "village",
+    "community",
+    "ward",
+    "town",
+    "city",
+    "commune",
+    "district",
+    "county",
+    "province",
+    "region",
+    "location",
+];
 
 const IN_WORDS: &[&str] = &["अक्षरमा", "अक्षरेपी", "अक्षरेपि", "अक्षेरुपी", "शब्दमा", "in words", "In words", "In Words"];
 /// What is the same in all letters of a day, next to the office. The rest is asked for each: one
 /// more question is better than the same name in every letter.
-const COMMON: &[&str] =
-    &["कार्यक्रम", "बजेट", "शीर्षक", "प्रतिशत", "दर", "निकाय", "programme", "program", "budget", "percent", "rate"];
+const COMMON: &[&str] = &[
+    "कार्यक्रम",
+    "बजेट",
+    "शीर्षक",
+    "प्रतिशत",
+    "दर",
+    "निकाय",
+    "programme",
+    "program",
+    "project",
+    "budget",
+    "percent",
+    "rate",
+];
 /// Next to a day of its own, what a letter has for itself.
 const LETTER: &[&str] = &[
     "पत्र संख्या",
@@ -55,17 +116,17 @@ const PALIKA: &[&str] = &["पालिका", "स्थानीय तह", 
 
 struct Finder<'a> {
     schema: &'a FormSchema,
-    nepali: bool,
+    writing: Writing,
     /// The template is about the time between two days.
     period: bool,
     answered: HashMap<&'a str, f64>,
 }
 
 /// `records`: some submissions, to prefer the questions people do answer.
-pub fn suggest_word(template: &Template, schema: &FormSchema, records: &[Record]) -> WordDesign {
+pub fn suggest_word(template: &Template, schema: &FormSchema, records: &[Record], nepal: bool) -> WordDesign {
     let there = |words| template.blanks.iter().any(|b| b.part.is_none() && any(&b.name, words));
     let period = there(START) && there(END);
-    let finder = Finder { schema, nepali: template.is_nepali(), period, answered: answered(schema, records) };
+    let finder = Finder { schema, writing: Writing::of(template, nepal), period, answered: answered(schema, records) };
     let mut out = WordDesign::default();
     for part in &template.parts {
         let each = finder.each(part, template);
@@ -141,7 +202,7 @@ pub fn unfilled<'a>(template: &'a Template, design: &WordDesign) -> Vec<&'a Blan
 
 /// A blank with the answers to a question someone chose for it, written as the template writes.
 /// None when the question has no answer where the blank is.
-pub fn fill_with(template: &Template, design: &WordDesign, blank: &Blank, field: &Field) -> Option<CellContent> {
+pub fn fill_with(writing: &Writing, design: &WordDesign, blank: &Blank, field: &Field) -> Option<CellContent> {
     let each = blank.part.as_ref().and_then(|id| design.parts.get(id)).map(|p| &p.each);
     let here = match (&field.repeat, each) {
         (None, _) => true,
@@ -151,8 +212,6 @@ pub fn fill_with(template: &Template, design: &WordDesign, blank: &Blank, field:
     if !here || matches!(field.kind, FieldKind::Photo | FieldKind::Media) {
         return None;
     }
-    let nepali = template.is_nepali();
-    let digits = if nepali { Digits::Nepali } else { Digits::AsIs };
     let one = match each {
         Some(Each::Submission | Each::Entry { .. }) => true,
         // Its own name is one answer, not a list.
@@ -160,25 +219,18 @@ pub fn fill_with(template: &Template, design: &WordDesign, blank: &Blank, field:
         _ => false,
     };
     let is_date = matches!(field.kind, FieldKind::Date | FieldKind::DateTime);
-    let date = if nepali { DateStyle::BsFull } else { DateStyle::DayFirst };
     let money = field.kind == FieldKind::Number && is_amount(&blank.name);
     let plain = Format {
-        digits,
-        date: if is_date { date } else { DateStyle::default() },
-        write_as: if money { WriteAs::Money } else { WriteAs::Auto },
-        ..Default::default()
+        date: if is_date { writing.date } else { DateStyle::default() },
+        write_as: if money { writing.money } else { WriteAs::Auto },
+        ..writing.plain()
     };
     let format = match (one, is_date) {
         (true, _) => plain,
         (false, true) => Format { pick: Pick::Largest, ..plain },
-        (false, false) => Format { pick: Pick::All, last_separator: Some(and(nepali).into()), ..plain },
+        (false, false) => Format { pick: Pick::All, last_separator: writing.and.clone(), ..plain },
     };
     Some(single(&field.key, format))
-}
-
-/// Between the last two of several answers.
-fn and(nepali: bool) -> &'static str {
-    if nepali { " तथा " } else { " and " }
 }
 
 /// Whose the text of a blank in a letter is, going by its name.
@@ -278,8 +330,13 @@ pub struct KnownBy<'a> {
 }
 
 pub fn known_by<'a>(schema: &'a FormSchema, records: &[Record]) -> KnownBy<'a> {
-    let finder = Finder { schema, nepali: false, period: false, answered: answered(schema, records) };
-    KnownBy { person: finder.person(), firm: finder.firm(), place: finder.palika(), programme: finder.program() }
+    let finder = Finder { schema, writing: Writing::default(), period: false, answered: answered(schema, records) };
+    KnownBy {
+        person: finder.person(),
+        firm: finder.firm(),
+        place: finder.palika().or_else(|| finder.named(AREAS)),
+        programme: finder.program().or_else(|| finder.named(&["project_name", "project", "activity"])),
+    }
 }
 
 /// How many of the submissions have an answer to each question.
@@ -301,7 +358,8 @@ pub fn one_person(template: &Template, design: &WordDesign) -> Option<Piece> {
 /// `कृषकको नाम`, `applicant`: also without a list around it.
 fn names_person(blank: &Blank) -> bool {
     let title = format!("{} {}", blank.name, blank.column);
-    let words = ["कृषक", "संस्था", "फर्म", "सहकारी", "समूह", "applicant", "farmer", "beneficiary", "participant", "आवेदक"];
+    let words = ["कृषक", "संस्था", "फर्म", "सहकारी", "समूह", "आवेदक"];
+    let words: Vec<&str> = words.iter().chain(PEOPLE.iter().filter(|w| w.is_ascii())).copied().collect();
     let name = any(&blank.name, &["नाम", "name"]) || any(&blank.name, &words);
     !any(&title, OFFICE) && !is_program(&title) && name && (any(&title, &words) || is_plain_name(&blank.name))
 }
@@ -364,7 +422,7 @@ impl<'a> Finder<'a> {
 
     fn person(&self) -> Option<&'a Field> {
         let text = |f: &Field| matches!(f.kind, FieldKind::Text | FieldKind::Calculated | FieldKind::SelectOne);
-        self.named(&["applicant_name", "farmer_name"]).or_else(|| self.best("आवेदकको नाम", text))
+        self.named(&NAMES[..2]).or_else(|| self.best("आवेदकको नाम", text)).or_else(|| self.named(NAMES))
     }
 
     fn firm(&self) -> Option<&'a Field> {
@@ -406,18 +464,14 @@ impl<'a> Finder<'a> {
         None
     }
 
-    fn digits(&self) -> Digits {
-        if self.nepali { Digits::Nepali } else { Digits::AsIs }
-    }
-
     /// What the template says to work out, and an amount once more in words.
     fn sum(&self, blank: &Blank, template: &Template) -> Option<CellContent> {
         let written_out = IN_WORDS.iter().find(|w| blank.name.contains(**w));
         let same = written_out.map(|w| blank.name.replacen(w, "", 1).trim().to_owned());
         let same = same.filter(|name| template.blanks.iter().any(|b| b.name == *name && b.part == blank.part));
         let formula = blank.sum.clone().or_else(|| same.map(|name| format!("[{name}]")))?;
-        let write_as = if written_out.is_some() { WriteAs::Words } else { WriteAs::Money };
-        let format = Format { write_as, digits: self.digits(), ..Default::default() };
+        let words = written_out.map(|_| self.writing.words_for(&blank.name));
+        let format = Format { write_as: words.unwrap_or(self.writing.money), ..self.writing.plain() };
         Some(CellContent { parts: vec![Piece::Sum { formula, format }] })
     }
 
@@ -432,20 +486,19 @@ impl<'a> Finder<'a> {
         }
         let name = blank.name.as_str();
         let title = format!("{name} {}", blank.column);
-        let digits = self.digits();
+        let digits = self.writing.digits;
         let auto = |what| {
             Some(CellContent { parts: vec![Piece::Auto { what, format: Format { digits, ..Default::default() } }] })
         };
         // Several answers: every different one, "A, B and C".
-        let and = and(self.nepali).to_owned();
-        let all = Format { digits, pick: Pick::All, last_separator: Some(and), ..Default::default() };
-        let plain = Format { digits, ..Default::default() };
+        let plain = self.writing.plain();
+        let all = Format { pick: Pick::All, last_separator: self.writing.and.clone(), ..plain.clone() };
         let usual = || if one { plain.clone() } else { all.clone() };
         let day = |style, pick| {
             let field = self.date("")?;
             Some(single(&field.key, Format { date: style, digits, pick, ..Default::default() }))
         };
-        let style = if self.nepali { DateStyle::BsFull } else { DateStyle::DayFirst };
+        let style = self.writing.date;
 
         if is_serial(name) || has_word(name, "क्र.सं") {
             return if one { auto(Auto::RowNumber) } else { each.and_then(|_| auto(Auto::InRows)) };
@@ -471,11 +524,13 @@ impl<'a> Finder<'a> {
             return day(style, Pick::Largest);
         }
         if any(name, MONTH) {
-            return day(DateStyle::BsMonth, Pick::Largest);
+            return day(self.writing.month, Pick::Largest);
         }
         if any(name, YEAR) {
             let field = self.best("आर्थिक वर्ष", |_| true).or_else(|| self.named(&["fiscal_year", "fy"]));
-            return field.map(|f| single(&f.key, usual())).or_else(|| day(DateStyle::BsYear, Pick::Largest));
+            // When a financial year begins, the app only knows for Nepal.
+            let known = || day(self.writing.year, Pick::Largest).filter(|_| self.writing.year == DateStyle::BsYear);
+            return field.map(|f| single(&f.key, usual())).or_else(known);
         }
         if any(name, DATE) {
             // "Date" on its own is the day of the letter, which only its writer knows.
@@ -523,7 +578,7 @@ impl<'a> Finder<'a> {
         let wanted = |f: &Field| f.kind != FieldKind::Photo;
         let field = self.best(name, wanted).or_else(|| self.best(&blank.column, wanted))?;
         let money = field.kind == FieldKind::Number && is_amount(name);
-        Some(single(&field.key, Format { write_as: if money { WriteAs::Money } else { WriteAs::Auto }, ..usual() }))
+        Some(single(&field.key, Format { write_as: if money { self.writing.money } else { WriteAs::Auto }, ..usual() }))
     }
 
     /// `पालिका–वडा`: two answers with the same sign between them.

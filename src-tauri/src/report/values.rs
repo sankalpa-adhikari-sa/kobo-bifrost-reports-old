@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Map, Value};
 
-use super::amounts::{in_words, money};
+use super::amounts::{in_english, in_words, money, money_in_thousands};
 use super::model::{AreaUnit, DateStyle, Digits, Format, WriteAs};
 use crate::bs_date::{BsDate, to_ascii_digits, to_nepali_digits};
 use crate::kobo::form::{Field, FieldKind, FormSchema, text_of};
@@ -176,7 +176,9 @@ pub fn together(mut texts: Vec<String>, format: &Format) -> String {
 pub fn as_amount(written: Written, format: &Format) -> Written {
     match (format.write_as, written) {
         (WriteAs::Money, Written::Number(n)) => Written::Text(format.digits.write(money(n))),
+        (WriteAs::MoneyThousands, Written::Number(n)) => Written::Text(format.digits.write(money_in_thousands(n))),
         (WriteAs::Words, Written::Number(n)) => Written::Text(in_words(n)),
+        (WriteAs::WordsEnglish, Written::Number(n)) => Written::Text(in_english(n)),
         (_, written) => written,
     }
 }
@@ -350,6 +352,10 @@ pub fn write_date(date: NaiveDateTime, with_time: bool, format: &Format) -> Writ
         DateStyle::Excel => return Written::Date(date, with_time),
         DateStyle::Iso => date.format("%Y-%m-%d").to_string(),
         DateStyle::DayFirst => date.format("%d/%m/%Y").to_string(),
+        DateStyle::MonthFirst => date.format("%m/%d/%Y").to_string(),
+        DateStyle::Long => date.format("%-d %B %Y").to_string(),
+        DateStyle::Month => date.format("%B %Y").to_string(),
+        DateStyle::Year => date.format("%Y").to_string(),
         DateStyle::Bs => bs(&|d| format!("{}/{}/{}", d.year, d.month, d.day)),
         DateStyle::BsFull => bs(&|d| format!("{}/{:02}/{:02}", d.year, d.month, d.day)),
         DateStyle::BsLong => bs(&|d| format!("{} {} {}", d.day, d.month_name(), d.year)),
@@ -369,11 +375,9 @@ fn number_or_text(text: String, format: &Format, chosen: bool) -> Written {
     let number = match format.write_as {
         WriteAs::Text => None,
         // An amount is a number until it is written, so amounts can be added up.
-        WriteAs::Number | WriteAs::Money | WriteAs::Words => {
-            to_ascii_digits(&text).replace(',', "").trim().parse::<f64>().ok()
-        }
         WriteAs::Auto if chosen => None,
         WriteAs::Auto => plain_number(&text),
+        _ => to_ascii_digits(&text).replace(',', "").trim().parse::<f64>().ok(),
     };
     match number.filter(|n| n.is_finite()) {
         Some(n) => Written::Number(format.decimals.map_or(n, |d| rounded(n, d))),
@@ -546,6 +550,9 @@ mod tests {
         assert_eq!(w(style(DateStyle::Bs, Digits::Nepali)), Written::Text("२०८३/९/१४".into()));
         assert_eq!(w(style(DateStyle::BsLong, Digits::AsIs)), Written::Text("14 पुस 2083".into()));
         assert_eq!(w(style(DateStyle::DayFirst, Digits::AsIs)), Written::Text("29/12/2026".into()));
+        assert_eq!(w(style(DateStyle::MonthFirst, Digits::AsIs)), Written::Text("12/29/2026".into()));
+        assert_eq!(w(style(DateStyle::Long, Digits::AsIs)), Written::Text("29 December 2026".into()));
+        assert_eq!(w(style(DateStyle::Month, Digits::AsIs)), Written::Text("December 2026".into()));
         let CellValue::Date { serial, with_time } = w(Format::default()).into_cell(Digits::AsIs).value else {
             panic!()
         };

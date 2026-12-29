@@ -7,6 +7,7 @@ import { getRouteApi } from "@tanstack/react-router"
 import { WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 
+import { useNepal } from "@/components/country"
 import { type GridHandle, type Place, SheetGrid } from "@/components/sheet-grid"
 import { Button } from "@/components/ui/button"
 import { Notice, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
@@ -69,10 +70,11 @@ const tabs: { value: Tab; label: string }[] = [
 ]
 
 const always: Auto[] = ["rowNumber", "count", "today"]
-const inGroups: Auto[] = ["rowNumber", "numberInGroup", "groupNumber", "groupLetter", "count", "today"]
+const inGroups: Auto[] = ["rowNumber", "numberInGroup", "groupNumber", "groupLatin", "groupLetter", "count", "today"]
 
 function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   const { id } = report.info
+  const nepal = useNepal()
   const setup = useSetup(report, form)
   const { history, catalog, mode, setMode } = setup
   const { design, change, amend } = history
@@ -153,7 +155,7 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
       </Page>
     )
   }
-  const editor: Editor = { report, design, change, catalog, languages: form.schema.languages, used, autos: sheet.list?.group ? inGroups : always, put }
+  const editor: Editor = { report, design, change, catalog, languages: form.schema.languages, used, autos: (sheet.list?.group ? inGroups : always).filter((a) => nepal || a !== "groupLetter"), put }
   const inSheet: SheetEditor = { view, layout, sheet, cell }
   const names = sheets.map((s) => s.name)
   return (

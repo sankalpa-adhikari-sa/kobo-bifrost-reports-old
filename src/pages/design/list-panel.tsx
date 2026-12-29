@@ -74,7 +74,7 @@ export function ListPanel() {
         <RuleOptions rules={list} onChange={set} sortable={inRow} />
 
         <Option icon={Group} title="Groups" value={list.group ? nameOf(catalog, list.group.by) : "None"} on={!!list.group}>
-          <Field label="One part of the list for each" help={list.group ? undefined : "For example the ward or the programme."}>
+          <Field label="One part of the list for each" help={list.group ? undefined : "For example the district or the project."}>
             <QuestionPicker catalog={catalog} value={list.group?.by ?? null} none="No groups" only={inRow} onChange={(by) => change((d) => setGroup(d, view, layout, by))} />
           </Field>
           {list.group && (

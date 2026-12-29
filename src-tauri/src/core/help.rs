@@ -17,6 +17,7 @@ use crate::report::model::{CellContent, Design, Each, Part, WordDesign};
 use crate::report::suggest::{format_for, heading, is_serial};
 use crate::report::suggest_word::{fill_with, unfilled};
 use crate::report::word::{Behind, behind};
+use crate::report::writing::Writing;
 use crate::secrets;
 use crate::xlsx::refs::cell_name;
 use crate::xlsx::view::SheetView;
@@ -174,6 +175,7 @@ impl Core {
         let at = |n: u32| (n as usize).checked_sub(1);
         if let Some(word) = &design.word {
             let template = Template::open(&template)?;
+            let writing = Writing::of(&template, self.nepal());
             let blanks = unfilled(&template, word);
             if blanks.is_empty() {
                 return Ok(Proposals::default());
@@ -192,12 +194,12 @@ impl Core {
                 ) else {
                     continue;
                 };
-                let Some(content) = fill_with(&template, word, blank, field) else { continue };
+                let Some(content) = fill_with(&writing, word, blank, field) else { continue };
                 out.add(blank.id.clone(), blank.name.clone(), content);
             }
             return Ok(out);
         }
-        let (sheets, _) = look_at(&template)?;
+        let (sheets, _) = look_at(&template, self.nepal())?;
         let gone = || Error::msg("This sheet is not in the file.");
         let view = sheets.iter().find(|s| Some(s.name.as_str()) == sheet).ok_or_else(gone)?;
         let columns = open_columns(view, &design);
@@ -264,7 +266,7 @@ impl Core {
             .map(|b| Change { paragraph: b.paragraph as usize, text: b.text, name: b.name })
             .collect();
         let bytes = with_blanks(&bytes, &changes)?;
-        look_at(&bytes)?;
+        look_at(&bytes, false)?;
         Ok(TemplateSource::Data { name, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
     }
 

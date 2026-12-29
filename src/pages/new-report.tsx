@@ -122,7 +122,7 @@ export function NewReportPage() {
             <Step n={3} done={done} title="What do you want to call it?">
               <form.Field name="name">
                 {(field) => (
-                  <Input aria-label="Name" placeholder="For example: Monthly farmer list" value={field.state.value} onValueChange={(v) => field.handleChange(v)} style={styles.name} />
+                  <Input aria-label="Name" placeholder="For example: Monthly visit list" value={field.state.value} onValueChange={(v) => field.handleChange(v)} style={styles.name} />
                 )}
               </form.Field>
             </Step>

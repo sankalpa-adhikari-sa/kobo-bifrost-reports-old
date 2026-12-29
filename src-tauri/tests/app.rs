@@ -123,7 +123,7 @@ async fn start() -> (Arc<Server>, String) {
 
 fn row(i: usize) -> Value {
     json!({"_id": i, "_submission_time": format!("2026-12-{i:02}T00:00:00"), "name": format!("व्यक्ति {i}"),
-        "address": "बाँके", "budget": (i * 100).to_string(), "mark": "good", "_attachments": [{"download_url": i}]})
+        "address": "पहिलो गाउँ", "budget": (i * 100).to_string(), "mark": "good", "_attachments": [{"download_url": i}]})
 }
 
 fn photo() -> Vec<u8> {
@@ -481,7 +481,7 @@ async fn a_word_report_asks_first() {
     assert!(made.files[0].name.ends_with(".docx"));
     let text = docx::text_of(&std::fs::read(app.file_path(made.files[0].id).unwrap()).unwrap());
     assert!(
-        text.starts_with("४५\n") && text.contains("३|व्यक्ति ३|बाँके\n") && text.matches("तस्बिर:").count() == 1,
+        text.starts_with("४५\n") && text.contains("३|व्यक्ति ३|पहिलो गाउँ\n") && text.matches("तस्बिर:").count() == 1,
         "{text}"
     );
 
@@ -530,7 +530,7 @@ async fn a_person_has_all_documents() {
 
     let people = app.people("aForm1", |_| {}).await.unwrap();
     assert_eq!(people.documents.iter().map(|d| d.report).collect::<Vec<_>>(), [agreement, board]);
-    assert_eq!((people.people[1].who.as_str(), people.people[1].about.as_str()), ("व्यक्ति 2", "बाँके"));
+    assert_eq!((people.people[1].who.as_str(), people.people[1].about.as_str()), ("व्यक्ति 2", "पहिलो गाउँ"));
     assert_eq!(people.people[1].documents, [Stage::ToMake; 2]);
 
     let mut person = app.person("aForm1", 2, |_| {}).await.unwrap();

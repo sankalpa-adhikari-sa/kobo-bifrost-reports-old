@@ -244,7 +244,7 @@ async fn makes_a_template_of_a_finished_letter() {
     let app = app(dir.path(), &address, 2);
     app.set_key(KEY).await.unwrap();
     let split = "<w:p><w:r><w:t>श्री राम </w:t></w:r><w:r><w:t>थापालाई १० रोपनी</w:t></w:r><w:r><w:tab/><w:t>2083/09/12</w:t></w:r></w:p>";
-    let letter = word(dir.path(), &(docx::p("कृषि ज्ञान केन्द्र") + "<w:p/>" + split + &docx::p("राम थापा")));
+    let letter = word(dir.path(), &(docx::p("सामुदायिक कार्यालय") + "<w:p/>" + split + &docx::p("राम थापा")));
     let refused = app.create_report("पत्र", "aForm1", &letter, |_| {}).await.unwrap_err();
     assert!(matches!(refused, Error::NoBlanks));
 
@@ -259,7 +259,7 @@ async fn makes_a_template_of_a_finished_letter() {
     assert_eq!(texts, ["राम थापा", "१०", "2083/09/12", "राम थापा"]);
     assert_eq!(found[0].line, "श्री राम थापालाई १० रोपनी\t2083/09/12");
     let (text, _) = claude.asked();
-    assert!(text.contains("1. कृषि ज्ञान केन्द्र\n2. श्री राम थापालाई"), "{text}");
+    assert!(text.contains("1. सामुदायिक कार्यालय\n2. श्री राम थापालाई"), "{text}");
 
     let made = Core::put_blanks(&letter, found).unwrap();
     let id = app.create_report("पत्र", "aForm1", &made, |_| {}).await.unwrap();

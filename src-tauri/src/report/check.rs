@@ -399,13 +399,13 @@ mod tests {
         let question = |name: &str, label: &str| json!({"type": "calculate", "name": name, "label": [label]});
         let survey = [question("program_name", ""), question("office", "कार्यालयको नाम"), question("person", "नाम")];
         let schema = FormSchema::from_content(&json!({"translations": [null], "survey": survey}));
-        let row = |id: i64, person: &str| json!({"_id": id, "program_name": "बीउ", "office": "बाँके", "person": person});
+        let row = |id: i64, person: &str| json!({"_id": id, "program_name": "बीउ", "office": "उत्तर", "person": person});
         let name = |rows: &[Value]| {
             let rows = records(&schema, rows);
             let all: Vec<&Record> = rows.iter().collect();
             Names::new(&schema, &[], &all, 0).of(all[0])
         };
         assert_eq!(name(&[row(1, "सीता"), row(2, "राम"), row(3, "हरि")]), "सीता");
-        assert_eq!(name(&[row(1, "")]), "बाँके");
+        assert_eq!(name(&[row(1, "")]), "उत्तर");
     }
 }

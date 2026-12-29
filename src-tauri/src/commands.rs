@@ -94,6 +94,11 @@ pub fn set_output_folder(core: App, folder: String) -> Result<()> {
 }
 
 #[tauri::command]
+pub fn set_nepal(core: App, on: bool) -> Result<()> {
+    core.set_nepal(on)
+}
+
+#[tauri::command]
 pub fn set_background(app: AppHandle, core: App, on: bool) -> Result<()> {
     crate::background::set(&app, on)?;
     core.set_background(on)

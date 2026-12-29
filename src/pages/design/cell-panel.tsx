@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
 import { MousePointerClick } from "lucide-react"
 
+import { useNepal } from "@/components/country"
 import { Button } from "@/components/ui/button"
 import { Notice } from "@/components/ui/feedback"
 import type { Auto } from "@/lib/bindings/Auto"
@@ -22,6 +23,7 @@ export function CellPanel() {
       </div>
     )
   }
+  const nepal = useNepal()
   const { row, col } = parseCell(cell)
   const list = sheet.list
   const zone = zoneOf(list, row)
@@ -30,11 +32,12 @@ export function CellPanel() {
   // The words above the column, or before the cell, tell people more than "C9".
   const title = layout && (zone === "list" || zone === "old") ? headingOf(view.rows, layout.header, col) : ""
   const grouped = !!list?.group
+  const letters: Auto[] = nepal ? ["groupLatin", "groupLetter"] : ["groupLatin"]
   const autos: Auto[] =
     zone === "list"
-      ? ["rowNumber", ...(grouped ? (["numberInGroup", "groupNumber", "groupLetter"] as const) : []), "today"]
+      ? ["rowNumber", ...(grouped ? (["numberInGroup", "groupNumber", ...letters] as const) : []), "today"]
       : zone === "head" || zone === "foot"
-        ? ["groupLetter", "groupNumber", "count", "today"]
+        ? [...letters, "groupNumber", "count", "today"]
         : ["today", "count"]
   return (
     <div {...stylex.props(styles.panel)}>

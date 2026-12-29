@@ -34,6 +34,8 @@ pub struct Source<'a> {
     /// The other forms of `design.links`, in the same order.
     pub linked: &'a [(FormSchema, Vec<Value>)],
     pub today: NaiveDate,
+    /// Whether files are written as offices in Nepal do, where nothing else is set up.
+    pub nepal: bool,
     /// Finds a photo that was downloaded before.
     pub photos: &'a dyn Fn(&Photo) -> Option<Vec<u8>>,
 }
@@ -601,6 +603,10 @@ impl<'a> Context<'a> {
                     Auto::GroupNumber => number(scope.group + 1),
                     Auto::GroupLetter => match LETTERS.get(scope.group) {
                         Some(letter) => Written::Text((*letter).into()),
+                        None => number(scope.group + 1),
+                    },
+                    Auto::GroupLatin => match u8::try_from(scope.group).ok().filter(|n| *n < 26) {
+                        Some(n) => Written::Text(char::from(b'A' + n).into()),
                         None => number(scope.group + 1),
                     },
                     Auto::Count => number(scope.many.len()),

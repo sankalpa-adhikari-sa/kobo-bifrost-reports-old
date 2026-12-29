@@ -61,7 +61,7 @@ export function FilePanel() {
           options={[
             { value: "oneFile", label: "One file with all submissions" },
             { value: "perSubmission", label: "One file for every submission" },
-            { value: "perValue", label: "One file for every…", hint: "For example for every ward or programme" },
+            { value: "perValue", label: "One file for every…", hint: "For example for every district or project" },
           ]}
         />
         {split.kind === "perValue" && (
@@ -111,7 +111,7 @@ export function FilePanel() {
 
 function LinkDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
-    <Dialog open={open} onClose={onClose} title="Add answers from another form" description="Both forms need one answer that is the same, such as the farmer or a registration number.">
+    <Dialog open={open} onClose={onClose} title="Add answers from another form" description="Both forms need one answer that is the same, such as a name or a registration number.">
       {open && <LinkForm onClose={onClose} />}
     </Dialog>
   )

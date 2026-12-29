@@ -9,6 +9,7 @@ import { themes } from "@/components/app-header"
 import { BackgroundSwitch } from "@/components/background-switch"
 import { BackupRows } from "@/components/backup"
 import { ClaudeRows } from "@/components/claude"
+import { CountryRow } from "@/components/country"
 import { Button } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/controls"
 import { Confirm, Dialog } from "@/components/ui/dialog"
@@ -29,6 +30,7 @@ export function SettingsPage() {
       <Panel title="This app">
         <Folder />
         <BackgroundSwitch />
+        <CountryRow />
         <Appearance />
         <Updates />
       </Panel>

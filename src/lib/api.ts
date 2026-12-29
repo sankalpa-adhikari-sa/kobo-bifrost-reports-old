@@ -69,6 +69,7 @@ export const api = {
   disconnect: () => invoke<void>("disconnect"),
   openTokenPage: (server: string) => invoke<void>("open_token_page", { server }),
   setOutputFolder: (folder: string) => invoke<void>("set_output_folder", { folder }),
+  setNepal: (on: boolean) => invoke<void>("set_nepal", { on }),
   setBackground: (on: boolean) => invoke<void>("set_background", { on }),
   openOutputFolder: () => invoke<void>("open_output_folder"),
   refreshForms: () => invoke<FormInfo[]>("list_forms", { refresh: true }),

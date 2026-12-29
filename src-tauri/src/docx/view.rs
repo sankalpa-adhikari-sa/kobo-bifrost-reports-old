@@ -12,6 +12,7 @@ use super::template::{COPY, PART, PICTURE, Template, blank_of, is_picture};
 use crate::bs_date::to_nepali_digits;
 use crate::error::Result;
 use crate::photo::{extension, fitted};
+use crate::report::writing::Writing;
 use crate::xlsx::Package;
 use crate::xlsx::dom::{Element, Node};
 
@@ -28,8 +29,8 @@ pub struct WordView {
     pub pictures: Vec<String>,
     /// Of the text between the margins, in pixels.
     pub width: f64,
-    /// Written in Nepali, with Nepali digits and dates.
-    pub nepali: bool,
+    /// How it usually writes dates and numbers.
+    pub writing: Writing,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -161,7 +162,7 @@ const EMU: f64 = 1.0 / 9525.0;
 /// A page has no use for a sharper one.
 const LONGEST: u32 = 640;
 
-pub fn view_template(template: &Template) -> Result<WordView> {
+pub fn view_template(template: &Template, nepal: bool) -> Result<WordView> {
     let stories = template.stories.iter().map(|(path, d)| (path.as_str(), &d.root));
     let mut view = draw(&template.package, stories.collect(), Some(template))?;
     let blank = |b: &super::Blank| BlankView {
@@ -179,7 +180,7 @@ pub fn view_template(template: &Template) -> Result<WordView> {
     };
     view.blanks = template.blanks.iter().map(blank).collect();
     view.parts = template.parts.iter().map(part).collect();
-    view.nepali = template.is_nepali();
+    view.writing = Writing::of(template, nepal);
     Ok(view)
 }
 

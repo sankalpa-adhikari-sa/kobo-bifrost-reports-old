@@ -204,7 +204,7 @@ function Loaded({ uid, id, person, onShow }: { uid: string; id: number; person: 
           </Panel>
         )}
         {office.length > 0 && (
-          <Panel title="The office and the programme" about="Filled in as you wrote it for the last person in the same programme.">
+          <Panel title="Mostly the same for everyone" about="Filled in as you wrote it the last time.">
             <AskFields>{office.map(field)}</AskFields>
           </Panel>
         )}

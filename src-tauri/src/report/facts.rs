@@ -3,12 +3,16 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use super::build::{Context, entries_of};
 use super::check::{BY_ITSELF, label};
-use super::model::{DateStyle, Digits, Format, Pick};
+use super::model::{Format, Pick};
 use super::suggest::has_word;
 use super::values::{Record, compare, trim_number, write_answer};
+use super::writing::Writing;
 use crate::bs_date::to_ascii_digits;
 use crate::kobo::form::{Field, FieldKind};
 
@@ -19,7 +23,11 @@ const KINDS: usize = 15;
 /// Of long answers: letters of one, and of all together.
 const LONG_ANSWER: usize = 700;
 const ALL_LONG: usize = 30_000;
+/// Digits of a number that is no amount and no size, but somebody's phone or paper.
+const LONG_NUMBER: usize = 9;
 
+/// Questions about these are left out. A list cannot know every language, so numbers and
+/// addresses are also taken out of the answers themselves.
 const PRIVATE: &[&str] = &[
     "phone",
     "mobile",
@@ -32,6 +40,23 @@ const PRIVATE: &[&str] = &[
     "id no",
     "account",
     "signature",
+    "téléphone",
+    "téléfono",
+    "teléfono",
+    "telefone",
+    "telefono",
+    "telephone",
+    "celular",
+    "correo",
+    "courriel",
+    "cédula",
+    "cedula",
+    "dni",
+    "nin",
+    "iban",
+    "هاتف",
+    "جوال",
+    "هوية",
     "फोन",
     "मोबाइल",
     "मोबाईल",
@@ -56,6 +81,26 @@ pub struct Facts {
     pub all: usize,
 }
 
+/// Eight digits or more in a row, or nine with spaces and dashes between them; and email addresses.
+static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[+(]?\d(?:[ ()/-]{0,2}\d){7,}|\S+@\S+\.\w+").unwrap());
+static DAY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})\b").unwrap());
+
+/// A text without what reaches or identifies somebody: numbers of phones, papers and accounts.
+fn without_numbers(text: &str) -> String {
+    let hidden = |m: &regex::Captures| {
+        let found = &m[0];
+        let digits = found.chars().filter(|c| c.is_numeric()).count();
+        let plain = found.chars().all(char::is_numeric);
+        if DAY.is_match(found) || (digits < 9 && !plain && !found.contains(['@', '+'])) {
+            found.to_owned()
+        } else {
+            "…".into()
+        }
+    };
+    NUMBERS.replace_all(text, hidden).into_owned()
+}
+
 /// Whether an answer is nobody's business but the office's.
 pub fn is_private(field: &Field) -> bool {
     let name = field.name.to_lowercase().replace('_', " ");
@@ -73,7 +118,7 @@ struct Teller<'a> {
     format: Format,
 }
 
-pub(super) fn facts(ctx: &Context, records: &[Record], nepali: bool) -> Facts {
+pub(super) fn facts(ctx: &Context, records: &[Record], writing: &Writing) -> Facts {
     let source = ctx.source;
     let own = source.schema.fields.iter().map(|f| (f.key.clone(), f));
     let linked = source.design.links.iter().zip(source.linked);
@@ -89,12 +134,7 @@ pub(super) fn facts(ctx: &Context, records: &[Record], nepali: bool) -> Facts {
     let teller = Teller {
         fields: own.chain(linked).filter(|(_, f)| told(f)).collect(),
         language: source.design.language,
-        format: Format {
-            date: if nepali { DateStyle::BsFull } else { DateStyle::DayFirst },
-            digits: if nepali { Digits::Nepali } else { Digits::AsIs },
-            pick: Pick::All,
-            ..Default::default()
-        },
+        format: Format { date: writing.date, pick: Pick::All, ..writing.plain() },
     };
     if records.len() <= FEW { teller.each(records) } else { teller.together(records) }
 }
@@ -102,7 +142,14 @@ pub(super) fn facts(ctx: &Context, records: &[Record], nepali: bool) -> Facts {
 impl Teller<'_> {
     fn say(&self, record: &Record, key: &str, field: &Field) -> String {
         let text = write_answer(record, key, Some(field), &self.format, self.language).into_text(self.format.digits);
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let digits = text.chars().filter(|c| c.is_numeric()).count();
+        match field.kind {
+            FieldKind::Date | FieldKind::DateTime => text,
+            FieldKind::Number if digits < LONG_NUMBER => text,
+            _ if text.contains('.') && to_ascii_digits(&text).parse::<f64>().is_ok() => text,
+            _ => without_numbers(&text),
+        }
     }
 
     fn each(&self, records: &[Record]) -> Facts {
@@ -180,6 +227,9 @@ impl Teller<'_> {
     fn numbers(&self, answered: &[&Record], key: &str) -> Option<String> {
         let read = |r: &&Record| to_ascii_digits(&r.text(key)?).parse::<f64>().ok();
         let all: Vec<f64> = answered.iter().filter_map(read).collect();
+        if all.iter().all(|n| n.fract() == 0.0 && n.abs() >= 10f64.powi(LONG_NUMBER as i32 - 1)) {
+            return None;
+        }
         let (sum, count) = (all.iter().sum::<f64>(), all.len());
         let least = all.iter().copied().reduce(f64::min)?;
         let most = all.iter().copied().reduce(f64::max)?;
@@ -230,5 +280,26 @@ impl Teller<'_> {
             said.push(format!("and {more} others"));
         }
         Some(format!("{} ({} answers)", said.join(", "), self.format.digits.write(answered.len().to_string())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaves_out_numbers_of_people_in_any_language() {
+        for (said, left) in [
+            ("piga 0712 345 678 jioni", "piga … jioni"),
+            ("+254 (712) 345-678", "…"),
+            ("९८४१२३४५६७ मा", "… मा"),
+            ("write to a.b@example.org", "write to …"),
+            ("12-34-56-78901", "…"),
+        ] {
+            assert_eq!(without_numbers(said), left);
+        }
+        for same in ["visited on 2026-12-29 at 10", "29/12/2026", "1,250,000 for 45 of 120 people", "2 km, 1500 m"] {
+            assert_eq!(without_numbers(same), same);
+        }
     }
 }

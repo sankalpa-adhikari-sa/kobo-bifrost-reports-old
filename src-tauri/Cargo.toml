@@ -1,7 +1,7 @@
 [package]
 name = "kobo-excel-builder"
 version = "0.1.0"
-description = "Turn KoboToolbox submissions into your own Excel templates"
+description = "Turn KoboToolbox submissions into your own Excel and Word files"
 edition = "2024"
 rust-version = "1.94.1"
 publish = false

@@ -3,6 +3,7 @@ import * as stylex from "@stylexjs/stylex"
 import { Plus } from "lucide-react"
 import { useRef, useState } from "react"
 
+import { useNepal } from "@/components/country"
 import { QuestionPicker } from "@/components/question-picker"
 import { Button } from "@/components/ui/button"
 import { Checkbox, Field, Input, Select } from "@/components/ui/controls"
@@ -13,7 +14,7 @@ import type { FieldKind } from "@/lib/bindings/FieldKind"
 import type { Format } from "@/lib/bindings/Format"
 import type { Pick } from "@/lib/bindings/Pick"
 import type { WriteAs } from "@/lib/bindings/WriteAs"
-import { unknownNames } from "@/lib/design"
+import { forCountry, isInWords, unknownNames } from "@/lib/design"
 import { labelIn, type Question } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -26,8 +27,12 @@ const dates: { value: DateStyle; label: string; hint: string }[] = [
   { value: "bsLong", label: "Nepali date, long", hint: "14 पुस 2083" },
   { value: "bsMonth", label: "Nepali month", hint: "पुस, 2083" },
   { value: "bsYear", label: "Nepali fiscal year", hint: "2083/084" },
-  { value: "iso", label: "Year first", hint: "2026-12-29" },
+  { value: "long", label: "With the month's name", hint: "29 December 2026" },
   { value: "dayFirst", label: "Day first", hint: "29/12/2026" },
+  { value: "monthFirst", label: "Month first", hint: "12/29/2026" },
+  { value: "iso", label: "Year first", hint: "2026-12-29" },
+  { value: "month", label: "Only the month", hint: "December 2026" },
+  { value: "year", label: "Only the year", hint: "2026" },
 ]
 
 const digits = [
@@ -45,17 +50,23 @@ const picksOf = (isDate: boolean): { value: Pick; label: string }[] => [
   { value: "largest", label: isDate ? "The latest date" : "The largest" },
 ]
 
+const inWords: { value: WriteAs; label: string; hint?: string }[] = [
+  { value: "wordsEnglish", label: "An amount in English words", hint: "one thousand two hundred" },
+  { value: "words", label: "An amount in Nepali words", hint: "एक हजार दुई सय रुपैया" },
+]
+
 const inExcel: { value: WriteAs; label: string; hint?: string }[] = [
   { value: "auto", label: "Automatic", hint: "Numbers as numbers, the rest as text" },
   { value: "text", label: "Always text", hint: "Keeps 0 at the start, as in phone numbers" },
   { value: "number", label: "Always a number", hint: "So Excel can add it up" },
-  { value: "words", label: "An amount in words", hint: "एक हजार दुई सय रुपैया" },
+  ...inWords,
 ]
 
 const inWord: { value: WriteAs; label: string; hint?: string }[] = [
   { value: "auto", label: "As answered" },
-  { value: "money", label: "An amount", hint: "1,49,589.00" },
-  { value: "words", label: "An amount in words", hint: "एक हजार दुई सय रुपैया" },
+  { value: "moneyThousands", label: "An amount", hint: "149,589.00" },
+  { value: "money", label: "An amount, with lakhs", hint: "1,49,589.00" },
+  ...inWords,
 ]
 
 const units: { value: AreaUnit; label: string }[] = [
@@ -64,8 +75,8 @@ const units: { value: AreaUnit; label: string }[] = [
   { value: "dhur", label: "Dhur" },
   { value: "ropani", label: "Ropani" },
   { value: "aana", label: "Aana" },
-  { value: "squareMetre", label: "Square metre" },
   { value: "hectare", label: "Hectare" },
+  { value: "squareMetre", label: "Square metre" },
 ]
 
 type FormatProps = {
@@ -82,6 +93,7 @@ type FormatProps = {
 
 export function FormatOptions({ format, onChange, question, kind, many, alone }: FormatProps) {
   const { report, catalog } = useEditor()
+  const nepal = useNepal()
   const { word } = report.info
   const isDate = kind === "date" || kind === "dateTime"
   const isChoice = kind === "selectOne" || kind === "selectMany"
@@ -114,7 +126,7 @@ export function FormatOptions({ format, onChange, question, kind, many, alone }:
       )}
       {(isDate || (kind === "calculated" && format.date !== "excel")) && (
         <Field label="Write the date as">
-          <Select value={date} onChange={(next) => onChange({ date: next })} options={word ? dates.filter((d) => d.value !== "excel") : dates} />
+          <Select value={date} onChange={(next) => onChange({ date: next })} options={forCountry(word ? dates.filter((d) => d.value !== "excel") : dates, nepal, date)} />
         </Field>
       )}
       {isChoice && question && <ChoiceOptions format={format} onChange={onChange} question={question} />}
@@ -122,10 +134,10 @@ export function FormatOptions({ format, onChange, question, kind, many, alone }:
       {isNumber && <NumberOptions format={format} onChange={onChange} />}
       {(isNumber || kind === "text" || kind === "calculated") && (
         <Field label="Write it as">
-          <Select value={word && !inWord.some((o) => o.value === format.writeAs) ? "auto" : format.writeAs} onChange={(writeAs) => onChange({ writeAs })} options={word ? inWord : inExcel} />
+          <Select value={word && !inWord.some((o) => o.value === format.writeAs) ? "auto" : format.writeAs} onChange={(writeAs) => onChange({ writeAs })} options={forCountry(word ? inWord : inExcel, nepal, format.writeAs)} />
         </Field>
       )}
-      {(!isDate || date !== "excel") && kind !== "media" && kind !== "photo" && (
+      {(nepal || format.digits !== "asIs") && (!isDate || date !== "excel") && kind !== "media" && kind !== "photo" && (
         <Field label="Digits">
           <Select value={format.digits} onChange={(d) => onChange({ digits: d })} options={digits} />
         </Field>
@@ -154,14 +166,15 @@ const betweens = [
 ]
 
 function Between({ format, onChange }: { format: Format; onChange: FormatProps["onChange"] }) {
+  const nepal = useNepal()
   const between = format.separator ?? ", "
   return (
     <div {...stylex.props(styles.pair)}>
       <Field label="Between them">
-        <Select value={between} onChange={(s) => onChange({ separator: s === ", " ? null : s })} options={betweens} />
+        <Select value={between} onChange={(s) => onChange({ separator: s === ", " ? null : s })} options={forCountry(betweens, nepal, between)} />
       </Field>
       <Field label="Before the last">
-        <Select value={format.lastSeparator ?? ""} onChange={(s) => onChange({ lastSeparator: s || null })} options={[{ value: "", label: "The same" }, ...betweens.filter((o) => o.value !== between)]} />
+        <Select value={format.lastSeparator ?? ""} onChange={(s) => onChange({ lastSeparator: s || null })} options={[{ value: "", label: "The same" }, ...forCountry(betweens, nepal, format.lastSeparator ?? "").filter((o) => o.value !== between)]} />
       </Field>
     </div>
   )
@@ -169,6 +182,7 @@ function Between({ format, onChange }: { format: Format; onChange: FormatProps["
 
 /** A calculation with other blanks: `[total cost] * 50%`. */
 export function SumOptions({ formula, names, onFormula, format, onChange }: { formula: string; names: readonly string[]; onFormula: (formula: string) => void; format: Format; onChange: FormatProps["onChange"] }) {
+  const nepal = useNepal()
   const input = useRef<HTMLInputElement>(null)
   const [unknown] = unknownNames(formula, names)
   const insert = (name: string) => {
@@ -191,9 +205,9 @@ export function SumOptions({ formula, names, onFormula, format, onChange }: { fo
         items={names.map((label) => ({ label, onClick: () => insert(label) }))}
       />
       <Field label="Write it as">
-        <Select value={format.writeAs} onChange={(writeAs) => onChange({ writeAs })} options={[...inWord.slice(1), { value: "number", label: "A plain number" }]} />
+        <Select value={format.writeAs} onChange={(writeAs) => onChange({ writeAs })} options={[...forCountry(inWord.slice(1), nepal, format.writeAs), { value: "number", label: "A plain number" }]} />
       </Field>
-      {format.writeAs !== "words" && (
+      {!isInWords(format.writeAs) && (nepal || format.digits !== "asIs") && (
         <Field label="Digits">
           <Select value={format.digits} onChange={(d) => onChange({ digits: d })} options={digits} />
         </Field>
@@ -204,6 +218,7 @@ export function SumOptions({ formula, names, onFormula, format, onChange }: { fo
 
 function NumberOptions({ format, onChange }: { format: Format; onChange: FormatProps["onChange"] }) {
   const { catalog } = useEditor()
+  const nepal = useNepal()
   const { area } = format
   return (
     <>
@@ -223,7 +238,7 @@ function NumberOptions({ format, onChange }: { format: Format; onChange: FormatP
       <Checkbox
         label="This is land, turn it into another unit"
         checked={!!area}
-        onChange={(on) => onChange({ area: on ? { unitKey: "", to: "kattha" } : null })}
+        onChange={(on) => onChange({ area: on ? { unitKey: "", to: nepal ? "kattha" : "hectare" } : null })}
       />
       {area && (
         <div {...stylex.props(styles.inner)}>
@@ -231,7 +246,7 @@ function NumberOptions({ format, onChange }: { format: Format; onChange: FormatP
             <QuestionPicker catalog={catalog} value={area.unitKey || null} onChange={(key) => onChange({ area: { ...area, unitKey: key ?? "" } })} />
           </Field>
           <Field label="Write it in">
-            <Select value={area.to} onChange={(to) => onChange({ area: { ...area, to } })} options={units} />
+            <Select value={area.to} onChange={(to) => onChange({ area: { ...area, to } })} options={forCountry(units, nepal, area.to)} />
           </Field>
         </div>
       )}

@@ -15,6 +15,7 @@ import type { SheetView } from "./bindings/SheetView"
 import type { Split } from "./bindings/Split"
 import type { WordDesign } from "./bindings/WordDesign"
 import type { WordView } from "./bindings/WordView"
+import type { WriteAs } from "./bindings/WriteAs"
 import { cellName, parseCell } from "./format"
 import type { Question } from "./questions"
 
@@ -39,7 +40,8 @@ export const autoNames: Record<Auto, { label: string; hint: string }> = {
   rowNumber: { label: "Row number", hint: "1, 2, 3… down the list" },
   numberInGroup: { label: "Number in the group", hint: "Starts again at 1 in every group" },
   groupNumber: { label: "Group number", hint: "1, 2, 3… for the groups" },
-  groupLetter: { label: "Group letter", hint: "क, ख, ग… for the groups" },
+  groupLetter: { label: "Nepali group letter", hint: "क, ख, ग… for the groups" },
+  groupLatin: { label: "Group letter", hint: "A, B, C… for the groups" },
   count: { label: "How many", hint: "The number of entries" },
   inRows: { label: "In which rows", hint: "The numbers of these submissions in the file’s list: 1, 4, 5" },
   today: { label: "Today’s date", hint: "The day the file is made" },
@@ -61,6 +63,14 @@ export const sumPart = (formula: string, format: Partial<Format> = {}): Part => 
   formula,
   format: { ...plainFormat, writeAs: "money", ...format },
 })
+
+export const isInWords = (writeAs: WriteAs) => writeAs === "words" || writeAs === "wordsEnglish"
+
+/** What only offices in Nepal write. */
+const ofNepal: readonly string[] = ["bs", "bsFull", "bsLong", "bsMonth", "bsYear", "words", "kattha", "bigha", "dhur", "ropani", "aana", " र ", " तथा "]
+
+/** The choices people have: elsewhere those of Nepal only where one is set already. */
+export const forCountry = <T extends { value: string }>(options: readonly T[], nepal: boolean, now: string): T[] => options.filter((o) => nepal || o.value === now || !ofNepal.includes(o.value))
 
 /** What a row of the template turns into. */
 export type Zone = "list" | "old" | "head" | "foot" | "fixed"
@@ -198,9 +208,10 @@ export function setGroup(design: Design, view: SheetView, layout: Layout | null 
   const next = setList(design, view.name, { group: { by, headRow, footRow: null } })
   const written = view.rows.find((r) => r.row === headRow)?.cells.find((c) => c.text.trim() && !c.formula)
   if (!headRow || !written || Object.keys(cells).some((c) => parseCell(c).row === headRow)) return next
-  const [, open, letter, close] = /^(\s*\(?)([\u0915-\u0939])(\)?[\s.:)-]*)/u.exec(written.text) ?? []
+  // "A farmer" begins with a word, "A. Farmers" with a letter.
+  const [, open, letter, close] = /^(\s*\(?)([\u0915-\u0939]|[A-Z](?=[).:-]))(\)?[\s.:)-]*)/u.exec(written.text) ?? []
   // A letter on its own, not the first one of a word.
-  const parts = letter && close ? [...(open ? [textPart(open)] : []), autoPart("groupLetter"), textPart(close), fieldPart(by)] : [fieldPart(by)]
+  const parts = letter && close ? [...(open ? [textPart(open)] : []), autoPart(letter < "a" ? "groupLatin" : "groupLetter"), textPart(close), fieldPart(by)] : [fieldPart(by)]
   return setCell(next, view.name, cellName(headRow, written.col), { parts })
 }
 
@@ -345,23 +356,28 @@ export const unknownNames = (formula: string, names: readonly string[]) => [...f
 
 const has = (text: string, words: readonly string[]) => words.some((w) => text.toLocaleLowerCase().includes(w))
 
+/** Of the day and other things the app fills in, and of calculations. */
+export const usualFormat = ({ writing }: WordView, kind: Part["kind"]): Partial<Format> => ({ digits: writing.digits, date: writing.date, ...(kind === "sum" && { writeAs: writing.money }) })
+
 /** How an answer is written into a blank, going by the blank's name and the language of the file. */
 export function blankFormat(view: WordView, blank: BlankView, question: Question, one: boolean): Partial<Format> {
   if (blank.picture) return { photo: true }
   const { kind } = question.field
-  const format: Partial<Format> = view.nepali ? { digits: "nepali" } : {}
+  const { writing } = view
+  const format: Partial<Format> = { digits: writing.digits }
   if (kind === "date" || kind === "dateTime") {
-    const date = has(blank.name, ["महिना", "month"]) ? "bsMonth" : has(blank.name, ["आर्थिक वर्ष", "आ.व.", "fiscal year"]) ? "bsYear" : view.nepali ? "bsFull" : "dayFirst"
+    const date = has(blank.name, ["महिना", "month"]) ? writing.month : has(blank.name, ["आर्थिक वर्ष", "आ.व.", "fiscal year"]) ? writing.year : writing.date
     const pick = has(blank.name, ["सुरु", "शुरु", "देखि", "start", "from", "first"]) ? "smallest" : "largest"
     return { ...format, date, pick: one ? "newest" : pick }
   }
   if (kind === "number" || kind === "calculated") {
-    if (has(blank.name, ["अक्षर", "in words"])) format.writeAs = "words"
-    else if (has(blank.name, ["रकम", "रु.", "लागत", "amount", "cost", "price"])) format.writeAs = "money"
+    if (has(blank.name, ["अक्षर"])) format.writeAs = "words"
+    else if (has(blank.name, ["in words"])) format.writeAs = writing.words
+    else if (has(blank.name, ["रकम", "रु.", "लागत", "amount", "cost", "price"])) format.writeAs = writing.money
   }
   if (one) return format
   if (format.writeAs) return { ...format, pick: "sum" }
-  return { ...format, pick: "all", lastSeparator: view.nepali ? " तथा " : " and " }
+  return { ...format, pick: "all", lastSeparator: writing.and }
 }
 
 /** What a part is written again for once a question lands in it: people mean a list of the answers. */
@@ -387,7 +403,7 @@ export function dropInBlank(design: Design, view: WordView, blank: BlankView, pa
     next = setPart(design, blank.part, repeated)
   }
   const one = isOne(view, wordOf(next), blank)
-  const format = question ? blankFormat(view, blank, question, one) : view.nepali ? { digits: "nepali" as const, date: "bsFull" as const } : { date: "dayFirst" as const }
+  const format = question ? blankFormat(view, blank, question, one) : usualFormat(view, part.kind)
   const written = part.kind === "text" ? part : { ...part, format: { ...part.format, ...format } }
   return { design: setBlank(next, blank.id, [written]), repeated }
 }

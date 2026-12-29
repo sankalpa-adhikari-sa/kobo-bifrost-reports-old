@@ -112,7 +112,10 @@ impl Made {
 }
 
 fn make(template: &[u8], design: &Design) -> Made {
-    let (schema, submissions) = (schema(), submissions());
+    make_for(template, design, schema(), submissions(), true)
+}
+
+fn make_for(template: &[u8], design: &Design, schema: FormSchema, submissions: Vec<Value>, nepal: bool) -> Made {
     let source = Source {
         template,
         report_name: "नमुना",
@@ -121,6 +124,7 @@ fn make(template: &[u8], design: &Design) -> Made {
         submissions: &submissions,
         linked: &[],
         today: NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
+        nepal,
         photos: &photo,
     };
     let mut files = Vec::new();
@@ -135,7 +139,7 @@ fn make(template: &[u8], design: &Design) -> Made {
 
 fn suggested(template: &[u8]) -> Design {
     let schema = schema();
-    let word = suggest_word(&Template::open(template).unwrap(), &schema, &records(&schema, &submissions()));
+    let word = suggest_word(&Template::open(template).unwrap(), &schema, &records(&schema, &submissions()), true);
     Design { word: Some(word), ..Default::default() }
 }
 
@@ -245,6 +249,43 @@ fn one_letter_for_everyone_with_its_sums() {
     // A sum that needs itself ends too.
     word(&mut design).blanks.insert("अनुदान".into(), sum("[बाँकी] + 1", WriteAs::Money));
     assert!(make(&template, &design).text(0).contains("अनुदान रु. [अनुदान] ([अनुदान अक्षरमा]), कट्टी [कट्टी]"));
+}
+
+/// A clinic anywhere: nothing of Nepal, whatever the language of the letter.
+#[test]
+fn an_office_in_another_country() {
+    let schema = FormSchema::from_content(&json!({"translations": [null], "survey": [
+        {"type": "text", "name": "patient_name", "label": ["Name of the patient"]},
+        {"type": "text", "name": "village", "label": ["Village"]},
+        {"type": "date", "name": "visit_date", "label": ["Date of the visit"]},
+        {"type": "decimal", "name": "cost", "label": ["Total cost"]},
+    ]}));
+    let submissions = vec![json!({"_id": 1, "_submission_time": "2026-12-08T00:00:00", "patient_name": "Amina",
+        "village": "Kisumu", "visit_date": "2026-12-06", "cost": "1149589.5"})];
+    let written = |body: &str, nepal: bool| {
+        let template = docx(body);
+        let word = suggest_word(&Template::open(&template).unwrap(), &schema, &records(&schema, &submissions), nepal);
+        let mut design = Design { word: Some(word), ..Default::default() };
+        let asked = make_for(&template, &design, schema.clone(), submissions.clone(), nepal).asks;
+        if let Some(fee) = asked.iter().find(|a| a.name == "Extra amount") {
+            design.word.as_mut().unwrap().written.insert(fee.path.clone(), "2500000".into());
+        }
+        make_for(&template, &design, schema.clone(), submissions.clone(), nepal).text(0)
+    };
+    let letter = p("To [Name of the patient] of [Village], seen on [Visit date], report of [Month], [Fiscal year]")
+        + &p("The total is [Total cost] ([Total cost in words]) and [Extra amount].");
+    let text = written(&letter, false);
+    assert!(
+        text.starts_with("To Amina of Kisumu, seen on 06/12/2026, report of December 2026, [Fiscal year]\n"),
+        "{text}"
+    );
+    let words = "one million one hundred forty-nine thousand five hundred eighty-nine and 50/100";
+    assert!(text.contains(&format!("The total is 1,149,589.50 ({words}) and 2,500,000.00.")), "{text}");
+    // The same letter from an office in Nepal.
+    assert!(written(&letter, true).contains("11,49,589.50"));
+    // Hindi has the script of Nepali, but another calendar.
+    let hindi = written(&p("श्री [Name of the patient], दिनांक [Visit date] को [Total cost] का भुगतान"), false);
+    assert_eq!(hindi, "श्री Amina, दिनांक 06/12/2026 को 1,149,589.50 का भुगतान\n");
 }
 
 #[test]

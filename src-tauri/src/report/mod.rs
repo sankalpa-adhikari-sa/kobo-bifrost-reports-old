@@ -7,3 +7,4 @@ pub mod suggest;
 pub mod suggest_word;
 pub mod values;
 pub mod word;
+pub mod writing;

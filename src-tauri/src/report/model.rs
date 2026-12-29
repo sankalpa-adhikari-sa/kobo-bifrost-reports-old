@@ -245,6 +245,8 @@ pub enum Auto {
     GroupNumber,
     /// क, ख, ग… for the groups.
     GroupLetter,
+    /// A, B, C… for the groups.
+    GroupLatin,
     Count,
     /// In a Word file: which rows of its list these submissions are in, "1, 4, 5".
     InRows,
@@ -294,6 +296,10 @@ pub enum WriteAs {
     Money,
     /// एक लाख उनन्चास हजार पाँच सय उनान्नब्बे रुपैया
     Words,
+    /// 149,589.00
+    MoneyThousands,
+    /// one hundred forty-nine thousand five hundred eighty-nine
+    WordsEnglish,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -317,6 +323,14 @@ pub enum DateStyle {
     BsMonth,
     /// The financial year it is in: 2083/084
     BsYear,
+    /// 12/29/2026
+    MonthFirst,
+    /// 29 December 2026
+    Long,
+    /// December 2026
+    Month,
+    /// 2026
+    Year,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

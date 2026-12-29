@@ -82,6 +82,7 @@ fn run_with(design: &Design, rows: &[Value], photos: &dyn Fn(&Photo) -> Option<V
             submissions: rows,
             linked: &[],
             today: "2026-12-29".parse().unwrap(),
+            nepal: true,
             photos,
         },
         |file, _| {
@@ -447,6 +448,7 @@ fn found(design: &Design, rows: &[Value]) -> Vec<Finding> {
         submissions: rows,
         linked: &[],
         today: "2026-12-29".parse().unwrap(),
+        nepal: true,
         photos: &|_| None,
     })
 }

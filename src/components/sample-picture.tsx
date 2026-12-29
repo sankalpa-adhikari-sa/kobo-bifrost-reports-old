@@ -7,15 +7,15 @@ const LINE = "#d9d9d9"
 const columns = stylex.create({
   number: { flexShrink: 0, width: 44, justifyContent: "center" },
   name: { flexGrow: 3, flexBasis: 0 },
-  ward: { flexShrink: 0, width: 56, justifyContent: "center" },
+  age: { flexShrink: 0, width: 56, justifyContent: "center" },
   needs: { flexGrow: 4, flexBasis: 0, borderInlineEndWidth: 0 },
 })
-const widths = [columns.number, columns.name, columns.ward, columns.needs]
+const widths = [columns.number, columns.name, columns.age, columns.needs]
 
 const rows = [
-  ["1", "Sita Sharma", "4", "Tomato seed"],
-  ["2", "Hari Khadka", "7", "Sprayer"],
-  ["3", "Mina Tharu", "2", "Onion seed"],
+  ["1", "Sita Sharma", "34", "Water filter"],
+  ["2", "John Okello", "51", "Blanket"],
+  ["3", "Ana Torres", "28", "School books"],
 ]
 
 /** What the app does, in one picture: a submission becomes the next row of an Excel file. Paper stays white in the dark, as in the setup. */
@@ -32,11 +32,11 @@ export function SamplePicture() {
       </div>
       <div {...stylex.props(styles.row)}>
         <span {...stylex.props(styles.number)}>1</span>
-        <span {...stylex.props(styles.cell, styles.title)}>Farmers who asked for support</span>
+        <span {...stylex.props(styles.cell, styles.title)}>People who asked for support</span>
       </div>
       <div {...stylex.props(styles.row)}>
         <span {...stylex.props(styles.number)}>2</span>
-        {["No.", "Name", "Ward", "Needs"].map((c, i) => (
+        {["No.", "Name", "Age", "Needs"].map((c, i) => (
           <span key={c} {...stylex.props(styles.cell, styles.heading, widths[i])}>
             {c}
           </span>

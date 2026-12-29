@@ -1,6 +1,6 @@
 # Kobo Excel Builder
 
-A desktop app that writes KoboToolbox submissions into the Excel and Word files your office already uses.
+A desktop app that writes KoboToolbox submissions into the Excel and Word files your office already uses. It works with any form and any file, in any language.
 
 You give it your own file once and show which answer goes where. After that, one click makes a new, filled file. Headings, merged cells, borders, formulas and the lines for signatures stay as they are.
 
@@ -15,18 +15,19 @@ What a report can also do:
 
 | You want | Where |
 | --- | --- |
-| Only some submissions, another order, or a part for each programme | **List** |
+| Only some submissions, another order, or a part for each project | **List** |
 | Only the newest submission of each person | **List** |
 | One row for each household member, or for each entry of any repeating group | **List** |
-| One file for each person, ward or programme | **File** |
+| One file for each person, district or project | **File** |
 | Answers from a second form about the same person | **File** |
-| ✓ and ✗ instead of Yes and No, Bikram Sambat dates, Nepali digits, or land in another unit | Click the cell |
+| ✓ and ✗ instead of Yes and No, another way to write dates and amounts, or land in another unit | Click the cell |
 | Photos in the Excel file | Click the cell with the photo question, then **Write: The photo** |
 | To find missing answers, submissions sent twice, and unusual numbers or dates | **Check the answers** on the report's page |
 | To correct an answer, or leave a submission out | **Correct** in that check, or click a submission in **Forms** |
 | A new file every hour, day or week | The report's own page |
 | Automatic files also when the window is closed | **Settings** |
 | The same report for a colleague | **Share the setup** in the report's menu, then **Open a shared report** on their Reports page |
+| Nepali dates and digits, amounts as 1,49,589.00, and land in kattha or ropani | **Dates and amounts** in **Settings**. It is on by itself when the clock of the computer is set to Nepal |
 | All reports on a new computer, or safe if this one breaks | **Save a backup** and **Open a backup** in **Settings** |
 
 ### Word files
@@ -34,15 +35,15 @@ What a report can also do:
 In the Word file, put everything that changes in square brackets, such as `[Applicant's name]`. Save it as `.docx` or `.dotx`.
 
 - The app fills in the blanks it can find an answer for. It asks for the others before it makes a file, and remembers what you wrote for the next time. A blank you leave empty stays yellow, so you can also finish it in Word.
-- A part that is there several times is written as often as it is needed: rows of a table, a chapter for each programme, a photo with its caption.
+- A part that is there several times is written as often as it is needed: rows of a table, a chapter for each project, a photo with its caption.
 - A letter to one person becomes one file for each submission. You choose who gets one. What is different in each letter can be typed or pasted from Excel.
-- Blanks can be worked out from other blanks, such as a grant of 50%, and amounts can be written in words in Nepali.
+- Blanks can be worked out from other blanks, such as a grant of 50%, and amounts can be written in words, in English or Nepali.
 
 | You want | Where |
 | --- | --- |
 | Another answer, a fixed text or a calculation in a blank | Click the blank |
 | To say what a table or chapter is repeated for | Click the label above it |
-| Only some submissions, such as one month or one programme | **Submissions**, or the page that opens before a file is made |
+| Only some submissions, such as one month or one project | **Submissions**, or the page that opens before a file is made |
 | To leave out a line you do not need this time | **Leave this line out** on that page |
 
 A template can bring its own calculation: select the blank's content control in Word, open **Properties** on the **Developer** tab, and write it as the **Tag**, such as `=[Total cost]*50%`.
@@ -52,7 +53,7 @@ A template can bring its own calculation: select the blank's content control in 
 **People** lists everyone in a form, with the documents each of them has and still needs. A document is any report that makes one file for each submission, so there is nothing more to set up: a new letter shows up for everybody.
 
 - Open a person and write what only you know, such as the day of the agreement. Write it once, and all of their documents say the same, also when you make a letter for many people at once from its report.
-- What belongs to the office or the programme, such as the budget number, is filled in as you wrote it for the last person in the same programme.
+- What is mostly the same for everyone, such as who signs or the budget number, is filled in as you wrote it the last time. If the form asks for a programme or project, that is the last person in the same one.
 - **Create documents** makes the ones you tick, in the person's own folder: `People` in the folder for new files.
 - A new letter takes over from the letters you have how a blank with the same name is filled, so you set that up only once.
 
@@ -72,7 +73,7 @@ Claude can be wrong. You see everything it finds before it is in a file, and you
 Nothing is sent until you click one of these buttons. Then it is what the help needs:
 
 - For questions, the words of your file and the questions of the form, but no answers. For a template, all of the text in that letter.
-- For a draft, the answers it is about, with names, and what is already written in the file. Answers about phone, ID and account numbers, photos and places on the map are left out.
+- For a draft, the answers it is about, with names, and what is already written in the file. Answers about phone, ID and account numbers, photos and places on the map are left out, and so are long numbers and email addresses inside other answers.
 - For papers, the pages you choose, as they are.
 
 Anthropic keeps this for up to 30 days, and by default does not train its models with it. Make sure that your office may send people's details to such a service.
@@ -110,7 +111,7 @@ To work on the help from Claude without a key, set `KOBO_CLAUDE_SERVER` to the a
 | `src/pages`, `src/components` | The page: React, TanStack Router, Query, Table and Virtual, Base UI, StyleX, Pragmatic drag and drop |
 | `src/lib/design.ts` | What dropping, moving and grouping do to a report's design |
 | `src-tauri/src/kobo` | KoboToolbox: requests, forms and answers. All of them go through Rust, because KoboToolbox does not accept requests from a web page |
-| `src-tauri/src/report` | From submissions and a design to values, and recognising columns |
+| `src-tauri/src/report` | From submissions and a design to values, and recognising columns. `writing.rs` says how dates and amounts are written in which country |
 | `src-tauri/src/docx` | Finding the blanks and repeated parts of Word files, filling them, and making a template of a finished letter |
 | `src-tauri/src/xlsx` | Reading and filling Excel files. Everything the app does not touch is kept as it was |
 | `src-tauri/src/ai.rs` | What Claude is asked, and its answers. `core/help.rs` says what is sent, `report/facts.rs` which answers belong to a draft |

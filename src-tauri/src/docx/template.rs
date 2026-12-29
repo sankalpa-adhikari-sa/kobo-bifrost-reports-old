@@ -102,11 +102,21 @@ impl Template {
         if self.package.has_macros() { "docm" } else { "docx" }
     }
 
-    /// Most of its words are Nepali, so dates and numbers should be too.
-    pub fn is_nepali(&self) -> bool {
+    /// Mostly in the script of Nepali, which Hindi and others have too.
+    pub fn is_devanagari(&self) -> bool {
         let text = own_text(&self.stories[0].1.root.children, true);
-        let nepali = text.chars().filter(|c| ('\u{900}'..='\u{97f}').contains(c)).count();
-        nepali * 3 > text.chars().filter(|c| c.is_alphabetic()).count()
+        let letters = text.chars().filter(|c| ('\u{900}'..='\u{97f}').contains(c)).count();
+        letters * 3 > text.chars().filter(|c| c.is_alphabetic()).count()
+    }
+
+    /// "And" in the language it is in, as far as the app knows it.
+    pub fn and(&self) -> Option<&'static str> {
+        if self.is_devanagari() {
+            return Some(" तथा ");
+        }
+        let text = own_text(&self.stories[0].1.root.children, true).to_lowercase();
+        let english = text.split(|c: char| !c.is_alphanumeric()).any(|w| ["the", "of", "and"].contains(&w));
+        english.then_some(" and ")
     }
 }
 
@@ -744,7 +754,7 @@ mod tests {
     fn takes_a_control_nobody_filled_for_a_blank() {
         let control = |hint: &str| {
             format!(
-                "<w:p><w:sdt><w:sdtPr><w:alias w:val=\"District\"/>{hint}<w:comboBox><w:listItem w:displayText=\"Banke\"/></w:comboBox></w:sdtPr>\
+                "<w:p><w:sdt><w:sdtPr><w:alias w:val=\"District\"/>{hint}<w:comboBox><w:listItem w:displayText=\"North\"/></w:comboBox></w:sdtPr>\
                  <w:sdtContent><w:r><w:t>Choose an item</w:t></w:r></w:sdtContent></w:sdt></w:p>"
             )
         };

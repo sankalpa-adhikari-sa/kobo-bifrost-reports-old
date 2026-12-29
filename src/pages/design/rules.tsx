@@ -75,7 +75,7 @@ export function RuleOptions({ rules: { filters, sort, newestPer }, onChange, sor
       </Option>
 
       <Option icon={CopyCheck} title="Same person twice" value={newestPer ? "Newest only" : "Keep all"} on={!!newestPer}>
-        <Field label="Keep only the newest for each" help={newestPer ? undefined : "For example the farmer or the citizenship number."}>
+        <Field label="Keep only the newest for each" help={newestPer ? undefined : "For example the name or the registration number."}>
           <QuestionPicker catalog={catalog} value={newestPer} none="Keep all" only={own} onChange={(next) => onChange({ newestPer: next })} />
         </Field>
       </Option>
