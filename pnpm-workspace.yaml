@@ -1,0 +1,3 @@
+# Supply chain: install only versions published at least 14 days ago, so a compromised
+# release is usually caught and pulled before it reaches us.
+minimumReleaseAge: 20160

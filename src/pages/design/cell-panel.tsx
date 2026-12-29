@@ -1,0 +1,96 @@
+import * as stylex from "@stylexjs/stylex"
+import { MousePointerClick } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { Notice } from "@/components/ui/feedback"
+import type { Auto } from "@/lib/bindings/Auto"
+import { cellAt, setCell, zoneOf } from "@/lib/design"
+import { parseCell } from "@/lib/format"
+import { colors, font, space } from "@/styles/tokens.stylex"
+
+import { useEditor } from "./context"
+import { PartsEditor } from "./parts-editor"
+
+export function CellPanel() {
+  const { cell, sheet, view, layout, change } = useEditor()
+  if (!cell) {
+    return (
+      <div {...stylex.props(styles.none)}>
+        <MousePointerClick size={22} aria-hidden />
+        <p>Click a cell to see or change what goes into it.</p>
+      </div>
+    )
+  }
+  const { row, col } = parseCell(cell)
+  const list = sheet.list
+  const zone = zoneOf(list, row)
+  const parts = sheet.cells[cell]?.parts ?? []
+  const inFile = cellAt(view, row, col)
+  // The words above the column, or before the cell, tell people more than "C9".
+  const title = layout && (zone === "list" || zone === "old") ? headingOf(view.rows, layout.header, col) : ""
+  const grouped = !!list?.group
+  const autos: Auto[] =
+    zone === "list"
+      ? ["rowNumber", ...(grouped ? (["numberInGroup", "groupNumber", "groupLetter"] as const) : []), "today"]
+      : zone === "head" || zone === "foot"
+        ? ["groupLetter", "groupNumber", "count", "today"]
+        : ["today", "count"]
+  return (
+    <div {...stylex.props(styles.panel)}>
+      <div>
+        <h3 {...stylex.props(styles.title)}>
+          Cell {cell}
+          {title && <span {...stylex.props(styles.heading)}> {title}</span>}
+        </h3>
+        <p {...stylex.props(styles.text)}>
+          {zone === "list" && "Written again in every row of the list."}
+          {zone === "head" && "Part of the heading above every group."}
+          {zone === "foot" && "Part of the rows under every group."}
+          {zone === "fixed" && "Written once in the file."}
+          {zone === "old" && "An old entry. The list replaces it."}
+        </p>
+      </div>
+      {zone === "old" ? (
+        <Notice>Set up the list in row {list?.row}. The rows under it are filled the same way.</Notice>
+      ) : (
+        <>
+          <PartsEditor
+            key={cell}
+            parts={parts}
+            many={zone !== "list"}
+            autos={autos}
+            onChange={(next, tag) => change((d) => setCell(d, sheet.name, cell, { parts: next }), tag && `${cell}-${tag}`)}
+          />
+          {parts.length === 0 && inFile?.formula && <Notice>There is a formula here. It keeps working, also when the list gets longer.</Notice>}
+          {parts.length === 0 && !inFile?.formula && inFile?.text && zone !== "list" && (
+            <p {...stylex.props(styles.text)}>Now in the file: “{inFile.text}”. It stays unless you add something.</p>
+          )}
+          {parts.length > 0 && inFile?.formula && <Notice tone="warn">This replaces the formula that is in this cell.</Notice>}
+          {parts.length > 1 && (
+            <Button size="sm" variant="ghost" onClick={() => change((d) => setCell(d, sheet.name, cell, null))} style={styles.clear}>
+              Empty this cell
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** The lowest heading over a column, also when it is merged over several. */
+function headingOf(rows: ReturnType<typeof useEditor>["view"]["rows"], [from, to]: [number, number], col: number): string {
+  for (let r = to; r >= from; r--) {
+    const found = rows.find((x) => x.row === r)?.cells.find((c) => c.text.trim() && col >= c.col && col < c.col + (c.span?.[0] ?? 1))
+    if (found) return found.text.trim().replace(/\s+/g, " ")
+  }
+  return ""
+}
+
+const styles = stylex.create({
+  none: { display: "flex", flexDirection: "column", alignItems: "center", gap: space[3], paddingBlock: space[8], paddingInline: space[4], textAlign: "center", fontSize: font.ui, color: colors.mutedForeground },
+  panel: { display: "flex", flexDirection: "column", gap: space[4] },
+  title: { fontSize: font.sm, fontWeight: 600 },
+  heading: { fontWeight: 400, color: colors.mutedForeground },
+  text: { fontSize: font.ui, lineHeight: 1.5, color: colors.mutedForeground, overflowWrap: "anywhere" },
+  clear: { alignSelf: "flex-start" },
+})

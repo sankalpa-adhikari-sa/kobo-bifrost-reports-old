@@ -1,0 +1,705 @@
+//! Writes entries into a template sheet and moves everything around them.
+
+use std::collections::{BTreeMap, HashMap};
+
+use formualizer::workbook::LegacyFormulaEvidence;
+use formualizer::{XlsxRecalculateOptions, recalculate_xlsx_bytes};
+
+use super::dom::{Element, Node};
+use super::package::Package;
+use super::refs::{Area, At, Block, CellRef, MAX_ROW, Plan, cell_name, col_name, translate};
+use super::styles::Styles;
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum CellValue {
+    #[default]
+    Empty,
+    Number(f64),
+    Text(String),
+    /// Days since Excel's day 0, with the time as the fraction.
+    Date {
+        serial: f64,
+        with_time: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CellOut {
+    pub value: CellValue,
+    /// Show a number in Nepali digits; it stays a number, so totals still work.
+    pub nepali_digits: bool,
+}
+
+impl CellOut {
+    pub fn text(s: impl Into<String>) -> Self {
+        Self { value: CellValue::Text(s.into()), nepali_digits: false }
+    }
+
+    pub fn number(n: f64) -> Self {
+        Self { value: CellValue::Number(n), nepali_digits: false }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GroupRows {
+    /// Heading and subtotal cells, by template row and column.
+    pub cells: HashMap<(u32, u32), CellOut>,
+    /// One map of column -> value per entry.
+    pub entries: Vec<HashMap<u32, CellOut>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SheetFill {
+    pub sheet: String,
+    pub block: Option<Block>,
+    pub groups: Vec<GroupRows>,
+    /// Cells outside the list, by template row and column.
+    pub fixed: HashMap<(u32, u32), CellOut>,
+    /// Make rows taller when their text needs it.
+    pub grow_rows: bool,
+}
+
+struct Writer<'a> {
+    styles: &'a mut Styles,
+    widths: Widths,
+    grow: bool,
+    default_height: f64,
+}
+
+/// Fills one sheet. Call it once per sheet, on a template not filled before.
+pub fn fill_sheet(package: &mut Package, fill: &SheetFill) -> Result<()> {
+    let entry = package
+        .sheets()?
+        .into_iter()
+        .find(|s| s.name == fill.sheet)
+        .ok_or_else(|| Error::bad_template(format!("it has no sheet named “{}”", fill.sheet)))?;
+    let mut styles = Styles::load(package)?;
+    let mut doc = package.document(&entry.path)?;
+    let mut rows = take_rows(&mut doc.root)?;
+    unshare_formulas(&mut rows);
+
+    let plan = match fill.block {
+        Some(block) if !block.is_valid() => {
+            return Err(Error::msg(format!(
+                "The list on the sheet “{}” is not set up correctly. Choose its row again.",
+                fill.sheet
+            )));
+        }
+        Some(block) => {
+            let counts: Vec<u32> = fill.groups.iter().map(|g| g.entries.len() as u32).collect();
+            if counts.iter().map(|&c| c as u64).sum::<u64>() + block.end() as u64 > MAX_ROW as u64 {
+                return Err(Error::msg("There are more answers than fit in one Excel sheet."));
+            }
+            Some(Plan::new(block, &counts))
+        }
+        None => None,
+    };
+
+    let default_height =
+        doc.root.child("sheetFormatPr").and_then(|f| f.attr("defaultRowHeight")?.parse().ok()).unwrap_or(15.0);
+    let widths = Widths::read(&doc.root);
+    let merges = read_merges(&doc.root);
+    let mut writer = Writer { styles: &mut styles, widths, grow: fill.grow_rows, default_height };
+    let mut out: Vec<Element> = Vec::with_capacity(rows.len());
+    let sheet_data = doc.root.child("sheetData").cloned().unwrap_or_else(|| doc.root.sibling("sheetData"));
+    let blank_row = |r: u32| sheet_data.sibling("row").with_attr("r", r.to_string());
+    let no_cells = HashMap::new();
+
+    match &plan {
+        None => {
+            for r in rows_with(&rows, &fill.fixed, 1, MAX_ROW) {
+                let row = rows.remove(&r).unwrap_or_else(|| blank_row(r));
+                out.push(writer.row(row, r, Some(&cells_of(&fill.fixed, r)), false, &merges, &|f| f.to_owned()));
+            }
+        }
+        Some(plan) => {
+            let b = plan.block;
+            let moved = |at: At| move |f: &str| plan.formula(f, &fill.sheet, true, at);
+            for r in rows_with(&rows, &fill.fixed, 1, b.start() - 1) {
+                let row = rows.remove(&r).unwrap_or_else(|| blank_row(r));
+                out.push(writer.row(row, r, Some(&cells_of(&fill.fixed, r)), false, &merges, &moved(At::Outside)));
+            }
+            for (g, placed) in plan.groups.iter().enumerate() {
+                let group = fill.groups.get(g);
+                let section = |r: u32, to: u32, out: &mut Vec<Element>, writer: &mut Writer| {
+                    let row = rows.get(&r).cloned().unwrap_or_else(|| blank_row(r));
+                    let cells = group.map(|x| cells_of(&x.cells, r)).unwrap_or_default();
+                    out.push(writer.row(row, to, Some(&cells), false, &merges, &moved(At::Group(g))));
+                };
+                for r in b.start()..b.row {
+                    section(r, placed.head + r - b.start(), &mut out, &mut writer);
+                }
+                let pattern = rows.get(&b.row).cloned().unwrap_or_else(|| blank_row(b.row));
+                for i in 0..placed.count {
+                    let to = placed.data + i;
+                    let cells = group.and_then(|x| x.entries.get(i as usize)).unwrap_or(&no_cells);
+                    out.push(writer.row(pattern.clone(), to, Some(cells), true, &merges, &moved(At::Entry(g, to))));
+                }
+                for r in b.last + 1..=b.end() {
+                    section(r, placed.foot + r - b.last - 1, &mut out, &mut writer);
+                }
+            }
+            for r in rows_with(&rows, &fill.fixed, b.end() + 1, MAX_ROW) {
+                let row = rows.remove(&r).unwrap_or_else(|| blank_row(r));
+                out.push(writer.row(
+                    row,
+                    plan.outside(r),
+                    Some(&cells_of(&fill.fixed, r)),
+                    false,
+                    &merges,
+                    &moved(At::Outside),
+                ));
+            }
+        }
+    }
+
+    let root = &mut doc.root;
+    match root.child_mut("sheetData") {
+        Some(data) => data.children = out.into_iter().map(Node::Element).collect(),
+        None => return Err(Error::bad_template(format!("the sheet “{}” is empty", fill.sheet))),
+    }
+    // Only a hint for readers, and wrong now.
+    root.remove_children("dimension");
+    if let Some(plan) = &plan {
+        move_sheet_parts(root, plan, &fill.sheet);
+    }
+    package.set(&entry.path, doc.to_bytes());
+    styles.save(package);
+    if let Some(plan) = &plan {
+        move_related_parts(package, &entry.path, plan, &fill.sheet)?;
+    }
+    Ok(())
+}
+
+fn cells_of(cells: &HashMap<(u32, u32), CellOut>, row: u32) -> HashMap<u32, CellOut> {
+    cells.iter().filter(|((r, _), _)| *r == row).map(|((_, c), v)| (*c, v.clone())).collect()
+}
+
+/// Rows to write between `from` and `to`: those in the template and those that get a value.
+fn rows_with(rows: &BTreeMap<u32, Element>, cells: &HashMap<(u32, u32), CellOut>, from: u32, to: u32) -> Vec<u32> {
+    if from > to {
+        return vec![];
+    }
+    let mut all: Vec<u32> = rows.range(from..=to).map(|(r, _)| *r).collect();
+    all.extend(cells.keys().map(|(r, _)| *r).filter(|r| (from..=to).contains(r)));
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// Takes the rows out of `sheetData`, giving rows and cells the addresses some writers leave out.
+fn take_rows(root: &mut Element) -> Result<BTreeMap<u32, Element>> {
+    let mut rows = BTreeMap::new();
+    let mut next = 1;
+    let Some(data) = root.child_mut("sheetData") else { return Ok(rows) };
+    for node in std::mem::take(&mut data.children) {
+        let Node::Element(mut row) = node else { continue };
+        let r = row.attr("r").and_then(|r| r.parse().ok()).unwrap_or(next);
+        next = r + 1;
+        let mut col = 1;
+        for cell in row.elements_mut() {
+            col = cell.attr("r").and_then(CellRef::parse).map_or(col, |c| c.col);
+            cell.set_attr("r", cell_name(r, col));
+            col += 1;
+        }
+        rows.insert(r, row);
+    }
+    Ok(rows)
+}
+
+/// Excel writes a column of like formulas once and lets the other cells point at it. Rows are
+/// about to be copied and dropped, so every cell gets its own formula first.
+fn unshare_formulas(rows: &mut BTreeMap<u32, Element>) {
+    let mut masters: HashMap<String, (CellRef, String)> = HashMap::new();
+    for row in rows.values_mut() {
+        for cell in row.elements_mut() {
+            let Some(at) = cell.attr("r").and_then(CellRef::parse) else { continue };
+            let Some(f) = cell.child_mut("f") else { continue };
+            if f.attr("t") != Some("shared") {
+                continue;
+            }
+            let Some(id) = f.attr("si").map(str::to_owned) else { continue };
+            let text = f.text();
+            if text.is_empty() {
+                if let Some((from, formula)) = masters.get(&id) {
+                    f.set_text(translate(formula, at.row as i64 - from.row as i64, at.col as i64 - from.col as i64));
+                }
+            } else {
+                masters.insert(id, (at, text));
+            }
+            f.attrs.clear();
+        }
+    }
+}
+
+impl Writer<'_> {
+    /// One row of the output. In a list row, sample values of cells nobody assigned are cleared;
+    /// their formulas and looks stay.
+    fn row(
+        &mut self,
+        mut row: Element,
+        to: u32,
+        values: Option<&HashMap<u32, CellOut>>,
+        entry: bool,
+        merges: &[(CellRef, CellRef)],
+        formula: &dyn Fn(&str) -> String,
+    ) -> Element {
+        let from = row.attr("r").and_then(|r| r.parse().ok()).unwrap_or(to);
+        row.set_attr("r", to.to_string());
+        row.remove_attr("spans");
+        let row_style: Option<u32> = row.attr("s").and_then(|s| s.parse().ok());
+        let mut cells: BTreeMap<u32, Element> = BTreeMap::new();
+        for cell in std::mem::take(&mut row.children) {
+            let Node::Element(mut cell) = cell else { continue };
+            let Some(at) = cell.attr("r").and_then(CellRef::parse) else { continue };
+            cell.set_attr("r", cell_name(to, at.col));
+            if let Some(f) = cell.child_mut("f") {
+                let moved = formula(&f.text());
+                f.set_text(moved);
+                if f.attr("ref").is_some() {
+                    f.set_attr("ref", cell_name(to, at.col));
+                }
+                // The value belongs to the old numbers; it is calculated again at the end.
+                cell.remove_children("v");
+                cell.remove_attr("t");
+            } else if entry {
+                clear(&mut cell);
+            }
+            cells.insert(at.col, cell);
+        }
+        let mut lines: f64 = 0.0;
+        for (&col, value) in values.into_iter().flatten() {
+            let style = cells
+                .get(&col)
+                .and_then(|c| c.attr("s")?.parse().ok())
+                .or_else(|| {
+                    (!cells.contains_key(&col)).then_some(row_style.or_else(|| self.widths.style(col))).flatten()
+                })
+                .unwrap_or(0);
+            let cell = cells.entry(col).or_insert_with(|| row.sibling("c").with_attr("r", cell_name(to, col)));
+            clear(cell);
+            cell.remove_children("f");
+            let style = self.write(cell, value, style);
+            if style != 0 {
+                cell.set_attr("s", style.to_string());
+            }
+            if let (true, CellValue::Text(text)) = (self.grow, &value.value) {
+                // A merged cell is as wide as all its columns; one over several rows has room already.
+                let merge = merges.iter().find(|(a, _)| a.row == from && a.col == col);
+                let last = merge.map_or(col, |(_, b)| b.col);
+                if self.styles.wraps(style) && merge.is_none_or(|(a, b)| a.row == b.row) {
+                    lines = lines.max(self.height_of(text, col, last, style));
+                }
+            }
+        }
+        if lines > 0.0 {
+            let now = row.attr("ht").and_then(|h| h.parse().ok()).unwrap_or(self.default_height);
+            if lines > now {
+                row.set_attr("ht", format!("{:.2}", lines.min(409.0)));
+                row.set_attr("customHeight", "1");
+            }
+        }
+        row.children = cells.into_values().map(Node::Element).collect();
+        row
+    }
+
+    /// Puts a value in a cleared cell and returns the style that shows it properly.
+    fn write(&mut self, cell: &mut Element, out: &CellOut, style: u32) -> u32 {
+        // The Symbol font has a tick and a cross only where these letters are.
+        let symbol = self.styles.font_name(style).is_some_and(super::view::is_symbol);
+        let text = |cell: &mut Element, s: &str| {
+            let s = match s {
+                "" => return,
+                "✓" if symbol => "Ö",
+                "✗" if symbol => "´",
+                s => s,
+            };
+            let t = cell.sibling("t").with_attr("xml:space", "preserve").with_text(s);
+            let is = cell.sibling("is").with_child(t);
+            cell.set_attr("t", "inlineStr");
+            cell.children.push(Node::Element(is));
+        };
+        let number = |cell: &mut Element, n: f64| {
+            let v = cell.sibling("v").with_text(n.to_string());
+            cell.children.push(Node::Element(v));
+        };
+        match &out.value {
+            CellValue::Empty => style,
+            // Excel stops at 32,767 characters in a cell and calls the file damaged above it.
+            CellValue::Text(s) => {
+                match s.char_indices().nth(32_767) {
+                    Some((end, _)) => text(cell, &s[..end]),
+                    None => text(cell, s),
+                }
+                style
+            }
+            CellValue::Number(n) if !n.is_finite() => style,
+            CellValue::Number(n) if self.styles.is_text(style) => {
+                text(cell, &n.to_string());
+                style
+            }
+            CellValue::Number(n) => {
+                number(cell, *n);
+                if out.nepali_digits { self.styles.as_nepali(style) } else { style }
+            }
+            CellValue::Date { serial, with_time } => {
+                number(cell, *serial);
+                let style = self.styles.as_date(style, *with_time);
+                if out.nepali_digits { self.styles.as_nepali(style) } else { style }
+            }
+        }
+    }
+
+    /// Points a wrapped text needs, from its column's width. An estimate: only Excel knows the font.
+    fn height_of(&self, text: &str, first: u32, last: u32, style: u32) -> f64 {
+        let size = self.styles.font_size(style);
+        let width: f64 = (first..=last).map(|c| self.widths.width(c)).sum();
+        // Column widths count digits of the 11-point default font.
+        let fits = (width * 11.0 / size).max(1.0);
+        let lines: usize = text.split('\n').map(|part| lines_of(part, fits)).sum();
+        if lines <= 1 { 0.0 } else { lines as f64 * size * 1.45 + 3.0 }
+    }
+}
+
+fn clear(cell: &mut Element) {
+    if cell.child("f").is_none() {
+        cell.children.clear();
+        cell.remove_attr("t");
+    }
+}
+
+/// Lines of a text in a cell where `fits` characters go next to each other. Words stay whole,
+/// unless one is wider than the cell.
+fn lines_of(text: &str, fits: f64) -> usize {
+    let mut lines = 1;
+    let mut used = 0.0;
+    for word in text.split_whitespace() {
+        let wide = visible_chars(word) as f64;
+        let space = if used > 0.0 { 1.0 } else { 0.0 };
+        if used + space + wide <= fits {
+            used += space + wide;
+            continue;
+        }
+        if used > 0.0 {
+            lines += 1;
+        }
+        let more = (wide / fits).ceil().max(1.0) - 1.0;
+        lines += more as usize;
+        used = wide - more * fits;
+    }
+    lines
+}
+
+/// Characters that take room: Devanagari's vowel signs above and below a letter do not.
+fn visible_chars(text: &str) -> usize {
+    text.chars()
+        .filter(|c| {
+            !matches!(*c as u32,
+                0x0300..=0x036F | 0x0900..=0x0902 | 0x093A | 0x093C | 0x0941..=0x0948 | 0x094D
+                | 0x0951..=0x0957 | 0x0962 | 0x0963 | 0x200B..=0x200D)
+        })
+        .count()
+}
+
+/// Column widths and default styles.
+pub struct Widths {
+    cols: Vec<(u32, u32, Option<f64>, Option<u32>)>,
+    default: f64,
+}
+
+impl Widths {
+    pub fn read(root: &Element) -> Self {
+        let format = root.child("sheetFormatPr");
+        let number = |name| format.and_then(|f| f.attr(name)?.parse::<f64>().ok());
+        Self {
+            default: number("defaultColWidth").or_else(|| number("baseColWidth").map(|w| w + 0.43)).unwrap_or(8.43),
+            cols: root
+                .child("cols")
+                .iter()
+                .flat_map(|c| c.elements())
+                .filter_map(|c| {
+                    let hidden = c.attr("hidden").is_some_and(|h| h == "1" || h == "true");
+                    Some((
+                        c.attr("min")?.parse().ok()?,
+                        c.attr("max")?.parse().ok()?,
+                        if hidden { Some(0.0) } else { c.attr("width").and_then(|w| w.parse().ok()) },
+                        c.attr("style").and_then(|s| s.parse().ok()),
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    pub fn width(&self, col: u32) -> f64 {
+        self.cols.iter().find(|c| (c.0..=c.1).contains(&col)).and_then(|c| c.2).unwrap_or(self.default)
+    }
+
+    pub fn style(&self, col: u32) -> Option<u32> {
+        self.cols.iter().find(|c| (c.0..=c.1).contains(&col)).and_then(|c| c.3)
+    }
+}
+
+pub fn read_merges(root: &Element) -> Vec<(CellRef, CellRef)> {
+    root.child("mergeCells")
+        .iter()
+        .flat_map(|m| m.elements())
+        .filter_map(|m| match Area::parse(m.attr("ref")?)? {
+            Area::Range(a, b) => Some((a, b)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Everything on the sheet that names rows: merges, validations, coloured rules, filters, breaks.
+fn move_sheet_parts(root: &mut Element, plan: &Plan, sheet: &str) {
+    if let Some(list) = root.child_mut("mergeCells") {
+        let merges: Vec<String> = list
+            .elements()
+            .filter_map(|m| m.attr("ref").map(str::to_owned))
+            .flat_map(|r| move_merge(&r, plan))
+            .collect();
+        let item = list.sibling("mergeCell");
+        list.set_attr("count", merges.len().to_string());
+        list.children = merges.into_iter().map(|r| Node::Element(item.clone().with_attr("ref", r))).collect();
+        if list.children.is_empty() {
+            root.remove_children("mergeCells");
+        }
+    }
+    if let Some(links) = root.child_mut("hyperlinks") {
+        // A link on a sample row belonged to the sample.
+        links.children.retain(|n| {
+            !matches!(n, Node::Element(e) if e.attr("ref").and_then(Area::parse).is_some_and(|a| match a {
+                Area::Cell(c) | Area::Range(c, _) => (plan.block.row..=plan.block.last).contains(&c.row),
+                Area::Rows(..) => false,
+            }))
+        });
+        links.walk_mut(&mut |e| move_attr(e, "ref", plan));
+        if links.children.is_empty() {
+            root.remove_children("hyperlinks");
+        }
+    }
+    let first = plan.groups.first().map_or(At::Outside, |g| At::Entry(0, g.data));
+    for name in [
+        "conditionalFormatting",
+        "dataValidations",
+        "protectedRanges",
+        "ignoredErrors",
+        "autoFilter",
+        "sortState",
+        "extLst",
+    ] {
+        for part in root.elements_mut().filter(|e| e.is(name)) {
+            part.walk_mut(&mut |e| {
+                move_attr(e, "sqref", plan);
+                move_attr(e, "ref", plan);
+                if e.is("sqref") {
+                    let text = e.text();
+                    e.set_text(plan.sqref(&text));
+                } else if (e.is("formula")
+                    || e.is("formula1")
+                    || e.is("formula2")
+                    || (e.is("f") && !e.children.is_empty()))
+                    && e.elements().next().is_none()
+                {
+                    let text = e.text();
+                    e.set_text(plan.formula(&text, sheet, true, first));
+                }
+            });
+        }
+    }
+    if let Some(breaks) = root.child_mut("rowBreaks") {
+        for b in breaks.elements_mut() {
+            if let Some(id) = b.attr("id").and_then(|i| i.parse().ok()) {
+                b.set_attr("id", plan.outside(id).to_string());
+            }
+        }
+    }
+    if let Some(views) = root.child_mut("sheetViews") {
+        // Open at the top instead of wherever the template was left.
+        for view in views.elements_mut() {
+            view.remove_children("selection");
+        }
+    }
+}
+
+fn move_attr(e: &mut Element, name: &str, plan: &Plan) {
+    if let Some(value) = e.attr(name) {
+        let moved = plan.sqref(value);
+        e.set_attr(name, moved);
+    }
+}
+
+fn move_merge(range: &str, plan: &Plan) -> Vec<String> {
+    let Some(Area::Range(a, b)) = Area::parse(range) else { return vec![] };
+    let block = plan.block;
+    let name = |top: u32, bottom: u32| format!("{}{top}:{}{bottom}", col_name(a.col), col_name(b.col));
+    let inside = |from: u32, to: u32| a.row >= from && b.row <= to;
+    if b.row < block.start() || a.row > block.end() {
+        vec![name(plan.outside(a.row), plan.outside(b.row))]
+    } else if a.row == block.row && b.row == block.row {
+        plan.groups.iter().flat_map(|g| g.data..g.data + g.count).map(|r| name(r, r)).collect()
+    } else if inside(block.row, block.last) {
+        vec![] // old data
+    } else if inside(block.start(), block.row - 1) {
+        plan.groups.iter().map(|g| name(g.head + a.row - block.start(), g.head + b.row - block.start())).collect()
+    } else if inside(block.last + 1, block.end()) {
+        plan.groups.iter().map(|g| name(g.foot + a.row - block.last - 1, g.foot + b.row - block.last - 1)).collect()
+    } else {
+        match plan.area(Area::Range(a, b), At::Outside, false) {
+            Area::Range(a, b) => vec![name(a.row, b.row)],
+            _ => vec![],
+        }
+    }
+}
+
+/// Things outside the sheet's own part that point into it: other sheets' formulas, names (the
+/// print area is one), tables, pictures, notes and charts.
+fn move_related_parts(package: &mut Package, sheet_path: &str, plan: &Plan, sheet: &str) -> Result<()> {
+    let workbook = package.workbook_path()?;
+    package.edit(&workbook, |root| {
+        if let Some(names) = root.child_mut("definedNames") {
+            for n in names.elements_mut() {
+                let text = n.text();
+                n.set_text(plan.formula(&text, sheet, false, At::Outside));
+            }
+        }
+    })?;
+    for other in package.sheets()? {
+        if other.path != sheet_path {
+            package.edit(&other.path, |root| {
+                root.walk_mut(&mut |e| {
+                    if ["f", "formula", "formula1", "formula2"].iter().any(|n| e.is(n)) && e.elements().next().is_none()
+                    {
+                        let text = e.text();
+                        if !text.is_empty() {
+                            e.set_text(plan.formula(&text, sheet, false, At::Outside));
+                        }
+                    }
+                });
+            })?;
+        }
+    }
+    let charts: Vec<String> = package
+        .names()
+        .filter(|n| n.starts_with("xl/charts/chart") && n.ends_with(".xml"))
+        .map(str::to_owned)
+        .collect();
+    for chart in charts {
+        package.edit(&chart, |root| {
+            root.walk_mut(&mut |e| {
+                if e.is("f") && e.elements().next().is_none() {
+                    let text = e.text();
+                    e.set_text(plan.formula(&text, sheet, false, At::Outside));
+                }
+            });
+        })?;
+    }
+    for rel in package.relationships(sheet_path)? {
+        match rel.kind.as_str() {
+            "table" => package.edit(&rel.target, |root| root.walk_mut(&mut |e| move_attr(e, "ref", plan)))?,
+            "comments" | "threadedComment" => {
+                package.edit(&rel.target, |root| root.walk_mut(&mut |e| move_attr(e, "ref", plan)))?
+            }
+            "drawing" => package.edit(&rel.target, |root| {
+                root.walk_mut(&mut |e| {
+                    // Zero-based rows, inside the `from` and `to` of a picture's position.
+                    if e.is("row")
+                        && e.elements().next().is_none()
+                        && let Ok(r) = e.text().trim().parse::<u32>()
+                        && r + 1 > plan.block.end()
+                    {
+                        e.set_text((plan.outside(r + 1) - 1).to_string());
+                    }
+                });
+            })?,
+            "vmlDrawing" => {
+                if let Some(vml) = package.get(&rel.target).and_then(|d| std::str::from_utf8(d).ok()) {
+                    let moved = move_note_boxes(vml, plan);
+                    package.set(&rel.target, moved.into_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The boxes of cell notes are in an old format that is not always valid XML.
+fn move_note_boxes(vml: &str, plan: &Plan) -> String {
+    let row = |text: &str| -> Option<String> {
+        let r: u32 = text.trim().parse().ok()?;
+        Some(if r + 1 > plan.block.end() { plan.outside(r + 1) - 1 } else { r }.to_string())
+    };
+    let tag = |name: &str| regex::Regex::new(&format!(r"(<x:{name}>)([^<]*)(</x:{name}>)")).expect("a fixed pattern");
+    let moved = tag("Row").replace_all(vml, |c: &regex::Captures| {
+        format!("{}{}{}", &c[1], row(&c[2]).unwrap_or_else(|| c[2].to_owned()), &c[3])
+    });
+    tag("Anchor")
+        .replace_all(&moved, |c: &regex::Captures| {
+            // left column, offset, top row, offset, right column, offset, bottom row, offset
+            let parts: Vec<String> = c[2]
+                .split(',')
+                .enumerate()
+                .map(
+                    |(i, p)| {
+                        if i == 2 || i == 6 { row(p).unwrap_or_else(|| p.to_owned()) } else { p.trim().to_owned() }
+                    },
+                )
+                .collect();
+            format!("{}{}{}", &c[1], parts.join(", "), &c[3])
+        })
+        .into_owned()
+}
+
+/// Works out every formula, so totals show in previews, on phones and in programs that do not
+/// calculate. When a formula is beyond the engine the file is still right: Excel is told to
+/// calculate it on opening. Returns whether the values are in the file.
+pub fn recalculate(mut package: Package) -> Result<(Vec<u8>, bool)> {
+    package.remove_workbook_part("calcChain")?;
+    let workbook = package.workbook_path()?;
+    package.edit(&workbook, |root| {
+        if root.child("calcPr").is_none() {
+            let calc = root.sibling("calcPr");
+            // The schema fixes the order; calcPr follows definedNames, or the sheets.
+            let after = root
+                .children
+                .iter()
+                .rposition(|n| {
+                    matches!(n, Node::Element(e)
+                    if ["sheets", "functionGroups", "externalReferences", "definedNames"].iter().any(|s| e.is(s)))
+                })
+                .map_or(root.children.len(), |i| i + 1);
+            root.children.insert(after, Node::Element(calc));
+        }
+        if let Some(calc) = root.child_mut("calcPr") {
+            calc.set_attr("fullCalcOnLoad", "1");
+        }
+    })?;
+    let bytes = package.save()?;
+    let mut options = XlsxRecalculateOptions::workbook();
+    options.legacy_formulas = LegacyFormulaEvidence::Always;
+    let done = std::panic::catch_unwind(|| recalculate_xlsx_bytes(&bytes, options));
+    match done {
+        Ok(Ok(result)) => Ok((result.bytes, true)),
+        Ok(Err(e)) => {
+            log::warn!("formulas left for Excel to calculate: {e}");
+            Ok((bytes, false))
+        }
+        Err(_) => Ok((bytes, false)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_words_go_to_the_next_line() {
+        assert_eq!(lines_of("", 8.0), 1);
+        assert_eq!(lines_of("राम यादव", 8.0), 1);
+        // Three lines of 8 have room for all these letters, but not without cutting words.
+        assert_eq!(lines_of("सरिता चौधरी, गीता यादव", 8.0), 4);
+        assert_eq!(lines_of("a verylongword b", 5.0), 4);
+    }
+}

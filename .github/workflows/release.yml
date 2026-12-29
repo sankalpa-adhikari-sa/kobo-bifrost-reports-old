@@ -1,0 +1,73 @@
+# Push a tag like v0.2.0 to build the app for every system. The result is a draft release:
+# try it, then press "Publish release". From then on installed apps offer the update.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag and package.json name the same version
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version package.json)"
+
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  build:
+    needs: [version, checks]
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          # The oldest one that works: the app then starts on older systems too.
+          - os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev librsvg2-dev patchelf xdg-utils
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24 }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: matrix.target
+        run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+      - name: Where the installed app looks for new versions
+        shell: bash
+        run: >
+          jq -n --arg url "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          '{bundle: {createUpdaterArtifacts: true}, plugins: {updater: {endpoints: [$url]}}}' > release.conf.json
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Macs with Apple's own chip only start signed apps. "-" signs without an Apple account.
+          APPLE_SIGNING_IDENTITY: "-"
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Kobo Excel Builder ${{ github.ref_name }}
+          releaseDraft: true
+          generateReleaseNotes: true
+          args: --config release.conf.json ${{ matrix.target && format('--target {0}', matrix.target) }}

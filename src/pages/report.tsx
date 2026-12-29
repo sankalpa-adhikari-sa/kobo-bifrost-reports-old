@@ -1,0 +1,170 @@
+import * as stylex from "@stylexjs/stylex"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { getRouteApi, Link, useNavigate } from "@tanstack/react-router"
+import { ClipboardList, Clock, Ellipsis, FileSpreadsheet, Grid2x2Check, SlidersHorizontal } from "lucide-react"
+
+import { FilesTable } from "@/components/files-table"
+import { LinkButton } from "@/components/link-button"
+import { scheduleText, useReportActions, weekdays } from "@/components/report-parts"
+import { useRun } from "@/components/run"
+import { Summary } from "@/components/summary"
+import { Button } from "@/components/ui/button"
+import { Input, Select, Switch } from "@/components/ui/controls"
+import { Empty, Notice, Pill, ProblemNotice } from "@/components/ui/feedback"
+import { IconButton } from "@/components/ui/icon-button"
+import { Menu } from "@/components/ui/menu"
+import { Page, Panel, panelStyles } from "@/components/ui/page"
+import { toast } from "@/components/ui/toast"
+import { api, queries } from "@/lib/api"
+import type { ReportInfo } from "@/lib/bindings/ReportInfo"
+import type { Schedule } from "@/lib/bindings/Schedule"
+import { capital, moment } from "@/lib/format"
+import { colors, font, space } from "@/styles/tokens.stylex"
+
+const route = getRouteApi("/reports/$id")
+
+export function ReportPage() {
+  const { id } = route.useParams()
+  const reports = useQuery(queries.reports)
+  const files = useQuery({ ...queries.files(id), staleTime: 0 })
+  const run = useRun()
+  const navigate = useNavigate()
+  const { menuOf, windows } = useReportActions({ onDeleted: () => void navigate({ to: "/" }) })
+  const report = reports.data?.find((r) => r.id === id)
+  if (!report) {
+    return (
+      <Page title={reports.isPending ? "…" : "This report does not exist any more"}>
+        {reports.error && <ProblemNotice error={reports.error} />}
+      </Page>
+    )
+  }
+  const ready = report.cells > 0
+  return (
+    <Page
+      title={report.name}
+      state={ready ? <Pill tone="good">Ready</Pill> : <Pill tone="warn">Not set up yet</Pill>}
+      description="Fills your Excel file with the answers of a form."
+      actions={
+        <>
+          <LinkButton to="/reports/$id/design" params={{ id }} variant={ready ? "outline" : "primary"} icon={SlidersHorizontal}>
+            Set up
+          </LinkButton>
+          <Button variant={ready ? "primary" : "outline"} icon={FileSpreadsheet} disabled={!ready} onClick={() => run(report)}>
+            Create Excel file
+          </Button>
+          <Menu trigger={<IconButton size="icon" icon={Ellipsis} label={`More for ${report.name}`} />} items={menuOf(report).slice(1)} />
+        </>
+      }
+    >
+      {!ready && <Notice tone="warn">This report is not ready yet. Open “Set up” and choose which answers go into the Excel file.</Notice>}
+      <Summary
+        items={[
+          {
+            icon: ClipboardList,
+            label: "Form",
+            value: (
+              <Link to="/forms/$uid" params={{ uid: report.formUid }} title={report.formName} {...stylex.props(styles.link)}>
+                {report.formName}
+              </Link>
+            ),
+          },
+          { icon: FileSpreadsheet, label: "Excel file", value: <span title={report.templateName}>{report.templateName}</span> },
+          { icon: Grid2x2Check, label: "Cells filled in", value: report.cells.toLocaleString("en") },
+          { icon: Clock, label: "Last file", value: report.lastFileAt ? capital(moment(report.lastFileAt)) : "None yet" },
+        ]}
+      />
+      <Panel title="Create it automatically">
+        <div {...stylex.props(panelStyles.body)}>
+          <ScheduleForm report={report} />
+        </div>
+      </Panel>
+      {files.error ? (
+        <ProblemNotice error={files.error} />
+      ) : (
+        <FilesTable
+          ofReport
+          title="Files made from this report"
+          files={files.data}
+          empty={
+            <Empty small icon={FileSpreadsheet} title="No files yet">
+              The files you create from this report show up here.
+            </Empty>
+          }
+        />
+      )}
+      {windows}
+    </Page>
+  )
+}
+
+function ScheduleForm({ report }: { report: ReportInfo }) {
+  const client = useQueryClient()
+  const { schedule } = report
+  const save = useMutation({
+    mutationFn: (next: Schedule) => api.setSchedule(report.id, next),
+    // Shown at once, taken back when it could not be saved.
+    onMutate: (next) =>
+      client.setQueryData(queries.reports.queryKey, (all) => all?.map((r) => (r.id === report.id ? { ...r, schedule: next } : r))),
+    onError: (e) => toast.problem(e),
+    onSettled: () => client.invalidateQueries({ queryKey: queries.reports.queryKey }),
+  })
+  const set = (change: Partial<Schedule>) => save.mutate({ ...schedule, ...change })
+  return (
+    <>
+      <div {...stylex.props(styles.when)}>
+        <Select
+          aria-label="How often"
+          value={schedule.every}
+          onChange={(every) => set({ every })}
+          options={[
+            { value: "never", label: "Only when I click" },
+            { value: "hour", label: "Every hour" },
+            { value: "day", label: "Every day" },
+            { value: "week", label: "Every week" },
+          ]}
+          style={styles.select}
+        />
+        {schedule.every === "week" && (
+          <>
+            <span>on</span>
+            <Select
+              aria-label="Day"
+              value={String(schedule.weekday)}
+              onChange={(day) => set({ weekday: Number(day) })}
+              options={weekdays.map((label, i) => ({ value: String(i), label }))}
+              style={styles.day}
+            />
+          </>
+        )}
+        {(schedule.every === "day" || schedule.every === "week") && (
+          <>
+            <span>at</span>
+            <Input type="time" aria-label="Time" value={schedule.time} onValueChange={(time) => time && set({ time })} style={styles.time} />
+          </>
+        )}
+      </div>
+      {schedule.every !== "never" && (
+        <>
+          <Switch
+            label="Only when something changed"
+            help="No new file while the submissions are the same as last time."
+            checked={schedule.onlyNew}
+            onChange={(onlyNew) => set({ onlyNew })}
+          />
+          <p {...stylex.props(styles.none)}>
+            {scheduleText(schedule)}, while the app is open. When the app was closed at that time, the file is made as soon as you open it.
+          </p>
+        </>
+      )}
+    </>
+  )
+}
+
+const styles = stylex.create({
+  link: { outline: "none", textDecorationLine: { default: "none", ":hover": "underline", ":focus-visible": "underline" }, textUnderlineOffset: 3, color: colors.primary },
+  when: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space[2.5], fontSize: font.ui },
+  select: { width: 190 },
+  day: { width: 140 },
+  time: { width: 120 },
+  none: { fontSize: font.ui, color: colors.mutedForeground },
+})

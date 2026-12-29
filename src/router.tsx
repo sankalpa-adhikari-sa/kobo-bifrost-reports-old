@@ -1,0 +1,34 @@
+import { createHashHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
+
+import { AppShell, RouteProblem } from "@/components/app-shell"
+import { Designer } from "@/pages/design/designer"
+import { FilesPage } from "@/pages/files"
+import { FormPage } from "@/pages/form"
+import { FormsPage } from "@/pages/forms"
+import { NewReportPage } from "@/pages/new-report"
+import { ReportPage } from "@/pages/report"
+import { ReportsPage } from "@/pages/reports"
+import { SettingsPage } from "@/pages/settings"
+
+const root = createRootRoute({ component: AppShell, errorComponent: RouteProblem })
+const at = <P extends string>(path: P) => ({ getParentRoute: () => root, path })
+const withId = { params: { parse: (p: { id: string }) => ({ id: Number(p.id) }), stringify: (p: { id: number }) => ({ id: String(p.id) }) } }
+
+const routes = root.addChildren([
+  createRoute({ ...at("/"), component: ReportsPage }),
+  createRoute({ ...at("/new"), component: NewReportPage, validateSearch: (s): { form?: string } => (typeof s.form === "string" ? { form: s.form } : {}) }),
+  createRoute({ ...at("/reports/$id"), ...withId, component: ReportPage }),
+  createRoute({ ...at("/reports/$id/design"), ...withId, component: Designer }),
+  createRoute({ ...at("/forms"), component: FormsPage }),
+  createRoute({ ...at("/forms/$uid"), component: FormPage }),
+  createRoute({ ...at("/files"), component: FilesPage }),
+  createRoute({ ...at("/settings"), component: SettingsPage }),
+])
+
+export const router = createRouter({ routeTree: routes, history: createHashHistory(), defaultErrorComponent: RouteProblem, defaultRemountDeps: ({ params }) => params })
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router
+  }
+}

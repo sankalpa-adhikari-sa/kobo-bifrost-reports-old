@@ -1,0 +1,178 @@
+//! What the page can ask for. Each command only passes the question on to `Core`.
+
+use std::sync::Arc;
+
+use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::core::*;
+use crate::error::{Error, Result};
+use crate::report::model::{Design, Format, SheetDesign};
+use crate::schedule::Schedule;
+use crate::xlsx::view::SheetView;
+
+type App<'a> = State<'a, Arc<Core>>;
+
+fn report_to(channel: Channel<Progress>) -> impl FnMut(Progress) + Send + 'static {
+    move |p| {
+        // The page may have moved on; the work goes on without it.
+        let _ = channel.send(p);
+    }
+}
+
+#[tauri::command]
+pub fn status(core: App) -> Result<Status> {
+    core.status()
+}
+
+#[tauri::command]
+pub async fn connect(core: App<'_>, server: String, token: String) -> Result<Connection> {
+    core.connect(&server, &token).await
+}
+
+#[tauri::command]
+pub async fn disconnect(core: App<'_>) -> Result<()> {
+    core.disconnect().await
+}
+
+#[tauri::command]
+pub fn open_token_page(app: AppHandle, server: String) -> Result<()> {
+    app.opener().open_url(Core::token_page(&server)?, None::<&str>).map_err(Error::other)
+}
+
+#[tauri::command]
+pub fn set_output_folder(core: App, folder: String) -> Result<()> {
+    core.set_output_folder(&folder)
+}
+
+#[tauri::command]
+pub fn open_output_folder(app: AppHandle, core: App) -> Result<()> {
+    let folder = core.output_folder()?;
+    std::fs::create_dir_all(&folder)?;
+    app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(Error::other)
+}
+
+#[tauri::command]
+pub async fn list_forms(core: App<'_>, refresh: bool) -> Result<Vec<FormInfo>> {
+    if refresh { core.refresh_forms().await } else { core.saved_forms() }
+}
+
+#[tauri::command]
+pub async fn get_form(core: App<'_>, uid: String, refresh: bool, progress: Channel<Progress>) -> Result<FormDetail> {
+    core.form(&uid, refresh, report_to(progress)).await
+}
+
+#[tauri::command(async)]
+pub fn get_answers(core: App, uid: String, language: usize) -> Result<Answers> {
+    core.answers(&uid, language)
+}
+
+#[tauri::command(async)]
+pub fn inspect_template(core: App, source: TemplateSource) -> Result<Vec<SheetView>> {
+    core.inspect(&source)
+}
+
+#[tauri::command]
+pub fn list_reports(core: App) -> Result<Vec<ReportInfo>> {
+    core.reports()
+}
+
+#[tauri::command]
+pub async fn create_report(
+    core: App<'_>,
+    name: String,
+    form_uid: String,
+    source: TemplateSource,
+    progress: Channel<Progress>,
+) -> Result<i64> {
+    core.create_report(&name, &form_uid, &source, report_to(progress)).await
+}
+
+#[tauri::command(async)]
+pub fn get_report(core: App, id: i64) -> Result<Report> {
+    core.report(id)
+}
+
+#[tauri::command]
+pub fn save_design(core: App, id: i64, design: Design) -> Result<()> {
+    core.save_design(id, &design)
+}
+
+#[tauri::command]
+pub fn rename_report(core: App, id: i64, name: String) -> Result<()> {
+    core.rename_report(id, &name)
+}
+
+#[tauri::command]
+pub fn set_schedule(core: App, id: i64, schedule: Schedule) -> Result<()> {
+    core.set_schedule(id, &schedule)
+}
+
+#[tauri::command(async)]
+pub fn replace_template(core: App, id: i64, source: TemplateSource) -> Result<()> {
+    core.replace_template(id, &source)
+}
+
+#[tauri::command]
+pub fn duplicate_report(core: App, id: i64) -> Result<i64> {
+    core.duplicate_report(id)
+}
+
+#[tauri::command]
+pub fn delete_report(core: App, id: i64) -> Result<()> {
+    core.delete_report(id)
+}
+
+#[tauri::command(async)]
+pub fn suggest_sheet(core: App, id: i64, sheet: String) -> Result<SheetDesign> {
+    core.suggest(id, &sheet)
+}
+
+#[tauri::command(async)]
+pub fn suggest_format(
+    core: App,
+    id: i64,
+    sheet: String,
+    rows: (u32, u32),
+    col: u32,
+    form_uid: String,
+    key: String,
+) -> Result<Format> {
+    core.suggest_format(id, &sheet, rows, col, (&form_uid, &key))
+}
+
+#[tauri::command]
+pub async fn preview_report(core: App<'_>, id: i64, design: Design, progress: Channel<Progress>) -> Result<Preview> {
+    core.preview(id, design, report_to(progress)).await
+}
+
+#[tauri::command]
+pub async fn run_report(core: App<'_>, id: i64, saved: bool, progress: Channel<Progress>) -> Result<RunResult> {
+    core.run(id, saved, false, report_to(progress)).await
+}
+
+#[tauri::command]
+pub fn stop_run(core: App) {
+    core.stop_run();
+}
+
+#[tauri::command]
+pub fn list_files(core: App, report: Option<i64>) -> Result<Vec<FileInfo>> {
+    core.files(report)
+}
+
+#[tauri::command]
+pub fn open_file(app: AppHandle, core: App, id: i64) -> Result<()> {
+    app.opener().open_path(core.file_path(id)?.to_string_lossy(), None::<&str>).map_err(Error::other)
+}
+
+#[tauri::command]
+pub fn show_file(app: AppHandle, core: App, id: i64) -> Result<()> {
+    app.opener().reveal_item_in_dir(core.file_path(id)?).map_err(Error::other)
+}
+
+#[tauri::command]
+pub fn forget_file(core: App, id: i64) -> Result<()> {
+    core.forget_file(id)
+}

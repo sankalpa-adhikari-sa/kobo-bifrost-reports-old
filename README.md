@@ -1,0 +1,77 @@
+# Kobo Excel Builder
+
+A desktop app that writes KoboToolbox submissions into the Excel files your office already uses.
+
+You give it your own Excel file once and show which answer goes into which cell. After that, one click makes a new, filled file. Headings, merged cells, borders, formulas and the lines for signatures stay as they are.
+
+## Using the app
+
+1. **Connect.** Choose your KoboToolbox server and paste your API token. The app has a button that opens the page where you find it.
+2. **Make a report.** Choose the form, then the Excel file you fill in by hand today.
+3. **Set it up.** The app fills in the columns it recognises. For the rest, drag a question onto a cell, or click a cell and then a question. **See the result** shows the finished file before you make it.
+4. **Create Excel file.** New files go to `Documents/Kobo Excel Builder`. A file that is already there is never replaced.
+
+What a report can also do:
+
+| You want | Where |
+| --- | --- |
+| Only some submissions, another order, or a part for each programme | **List** |
+| Only the newest submission of each person | **List** |
+| One row for each household member, or for each entry of any repeating group | **List** |
+| One file for each person, ward or programme | **File** |
+| Answers from a second form about the same person | **File** |
+| ✓ and ✗ instead of Yes and No, Bikram Sambat dates, Nepali digits, or land in another unit | Click the cell |
+| A new file every hour, day or week | The report's own page |
+
+Good to know:
+
+- The app only reads from KoboToolbox. It never changes anything there.
+- Your token is kept in the password store of your computer. If there is none, it is in a file that only your user account can read, and Settings says so.
+- Downloaded submissions stay on your computer, so you can also make files without internet. **Disconnect** in Settings removes them and the token.
+- Automatic files are made while the app is open. If it was closed at that time, the file is made when you open it.
+- For photos, the app writes the file name, not the picture.
+- Excel files must be `.xlsx` or `.xlsm`. Open an old `.xls` file in Excel and save it as `.xlsx` first.
+
+## Development
+
+You need Node 24, pnpm, Rust 1.94 or newer, and the [system packages Tauri needs](https://v2.tauri.app/start/prerequisites/).
+
+```sh
+pnpm install
+pnpm tauri dev      # the app, with live reload
+pnpm test           # page logic
+pnpm build          # type-check and build the page
+cd src-tauri && cargo test
+```
+
+`cargo test` also writes the TypeScript types in `src/lib/bindings`. Run it after you change a type that the page uses.
+
+| Folder | What is in it |
+| --- | --- |
+| `src/pages`, `src/components` | The page: React, TanStack Router, Query, Table and Virtual, Base UI, StyleX, Pragmatic drag and drop |
+| `src/lib/design.ts` | What dropping, moving and grouping do to a report's design |
+| `src-tauri/src/kobo` | KoboToolbox: requests, forms and answers. All of them go through Rust, because KoboToolbox does not accept requests from a web page |
+| `src-tauri/src/report` | From submissions and a design to values, and recognising columns |
+| `src-tauri/src/xlsx` | Reading and filling Excel files. Everything the app does not touch is kept as it was |
+| `src-tauri/src/core.rs` | What the app can do; `commands.rs` offers it to the page |
+
+Formulas are moved and calculated with [Formualizer](https://www.formualizer.dev/).
+
+## Releases and updates
+
+Installed apps look for a new version when they start and every six hours, and offer it in the app. They install only downloads signed with the project's key.
+
+Once, before the first release:
+
+1. Push this project to a **public** GitHub repository. Apps cannot download updates from a private one.
+2. Add the contents of the private key file as a repository secret called `TAURI_SIGNING_PRIVATE_KEY`. If the key has a password, add it as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+Keep a safe copy of that key. Without it, apps that are already installed can never be updated again. The matching public key is in `src-tauri/tauri.conf.json`.
+
+For every release:
+
+1. Raise `version` in `package.json`.
+2. Commit, then push a tag with the same version, such as `v0.2.0`.
+3. GitHub builds the app for Windows, macOS and Linux and makes a draft release. Try it, then publish it. Installed apps find it from then on.
+
+The installers are not signed with a Windows or Apple certificate, so both systems show a warning the first time the app is opened. On Linux, the AppImage updates itself; the `.deb` and `.rpm` packages ask for the administrator's password when they update.

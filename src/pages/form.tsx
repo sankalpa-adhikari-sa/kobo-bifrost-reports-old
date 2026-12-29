@@ -1,0 +1,284 @@
+import * as stylex from "@stylexjs/stylex"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { getRouteApi } from "@tanstack/react-router"
+import {
+  columnResizingFeature,
+  columnSizingFeature,
+  columnVisibilityFeature,
+  createSortedRowModel,
+  rowSortingFeature,
+  sortFn_alphanumeric,
+  tableFeatures,
+  useTable,
+} from "@tanstack/react-table"
+import { useVirtualizer } from "@tanstack/react-virtual"
+import { ArrowDown, ArrowUp, Columns3, Inbox, Languages, Plus, RefreshCw, SearchX } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+
+import { useListState } from "@/components/data-table"
+import { useDisplayPrefs } from "@/components/display-options"
+import { FilterChips, FilterMenu, SearchMenu } from "@/components/filter-menu"
+import { KindIcon, kindIcons } from "@/components/kind-icon"
+import { LinkButton } from "@/components/link-button"
+import { doing, share } from "@/components/run"
+import { Button } from "@/components/ui/button"
+import { SearchInput } from "@/components/ui/controls"
+import { Empty, Pill, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
+import { IconButton } from "@/components/ui/icon-button"
+import { Menu, TickItem } from "@/components/ui/menu"
+import { PageHeader, panelStyles } from "@/components/ui/page"
+import { toast } from "@/components/ui/toast"
+import { answerFilters } from "@/lib/answers"
+import { api, queries } from "@/lib/api"
+import type { Answers } from "@/lib/bindings/Answers"
+import type { FormDetail } from "@/lib/bindings/FormDetail"
+import type { Progress } from "@/lib/bindings/Progress"
+import { type FilterField, isFiltered, matchesFilters } from "@/lib/filters"
+import { moment, plural } from "@/lib/format"
+import { labelIn } from "@/lib/questions"
+import { colors, font, space } from "@/styles/tokens.stylex"
+
+const route = getRouteApi("/forms/$uid")
+
+export function FormPage() {
+  const { uid } = route.useParams()
+  const client = useQueryClient()
+  const form = useQuery(queries.form(uid))
+  const [chosen, setLanguage] = useState<number | null>(null)
+  const [progress, setProgress] = useState<Progress>()
+
+  const languages = form.data?.schema.languages ?? []
+  // Some forms list an empty default language first.
+  const labelled = languages.findIndex((_, l) => form.data?.schema.fields.some((f) => !f.name.startsWith("_") && f.labels[l]))
+  const language = chosen ?? Math.max(0, labelled)
+  const answers = useQuery({ ...queries.answers(uid, language), enabled: !!form.data })
+
+  const refresh = useMutation({
+    mutationFn: () => api.refreshForm(uid, setProgress),
+    onSuccess: () => {
+      for (const queryKey of [["form", uid], ["forms"], ["preview"]]) void client.invalidateQueries({ queryKey })
+    },
+    onError: (e) => toast.problem(e),
+    onSettled: () => setProgress(undefined),
+  })
+
+  const error = form.error ?? answers.error
+  return (
+    <div {...stylex.props(styles.page)}>
+      <div {...stylex.props(styles.top)}>
+        <PageHeader
+          title={form.data?.info.name ?? "…"}
+          state={form.data && !form.data.info.active && <Pill>Archived</Pill>}
+          description={form.data && `${plural(form.data.info.submissions, "submission")} · downloaded ${moment(form.data.info.syncedAt)}`}
+          actions={
+            <>
+              <Button icon={RefreshCw} pending={refresh.isPending} onClick={() => refresh.mutate()}>
+                Get new submissions
+              </Button>
+              <LinkButton to="/new" search={{ form: uid }} variant="primary" icon={Plus}>
+                New report
+              </LinkButton>
+            </>
+          }
+        />
+        {refresh.isPending && progress && <ProgressBar label={doing(progress)} value={share(progress)} />}
+        {error && <ProblemNotice error={error} action={<Button onClick={() => client.resetQueries({ queryKey: ["form", uid] })}>Try again</Button>} />}
+        {(form.isPending || answers.isPending) && !error && <ProgressBar label="Downloading the submissions…" value={null} />}
+      </div>
+      {form.data && answers.data && (
+        <div {...stylex.props(panelStyles.panel, styles.panel)}>
+          {answers.data.rows.length === 0 ? (
+            <Empty icon={Inbox} title="No submissions yet">
+              Answers show here after the form is filled in for the first time.
+            </Empty>
+          ) : (
+            <AnswersTable
+              detail={form.data}
+              answers={answers.data}
+              language={language}
+              onLanguage={setLanguage}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const features = tableFeatures({
+  columnSizingFeature,
+  columnResizingFeature,
+  columnVisibilityFeature,
+  rowSortingFeature,
+  sortedRowModel: createSortedRowModel(),
+  sortFns: { alphanumeric: sortFn_alphanumeric },
+})
+
+const ROW = 34
+const NUMBER = 56
+
+function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormDetail; answers: Answers; language: number; onLanguage: (language: number) => void }) {
+  const { uid } = detail.info
+  const { languages } = detail.schema
+  const scroller = useRef<HTMLDivElement>(null)
+  const [state, change] = useListState(`answers-${uid}`)
+  const [{ hidden }, setPrefs] = useDisplayPrefs(`answers.${uid}`, { group: "", sort: "", hidden: [] })
+  const typed = state.typed.trim().toLocaleLowerCase()
+  const columns = useMemo(() => {
+    const fields = new Map(detail.schema.fields.map((f) => [f.key, f]))
+    return answers.columns.map((key, i) => {
+      const field = fields.get(key)
+      return {
+        id: key,
+        accessorFn: (row: string[]) => row[i] ?? "",
+        header: field ? labelIn(field.labels, language, field.name) : key,
+        size: 180,
+        minSize: 70,
+        sortFn: "alphanumeric" as const,
+      }
+    })
+  }, [detail, answers.columns, language])
+  const filters = useMemo(
+    () => answerFilters(detail.schema.fields, answers, language).map(({ field, ...f }): FilterField<string[]> => ({ ...f, icon: kindIcons[field?.kind ?? "text"] })),
+    [detail, answers, language],
+  )
+  const data = useMemo(
+    () => answers.rows.filter((row) => matchesFilters(row, filters, state.filters) && (!typed || row.some((a) => a.toLocaleLowerCase().includes(typed)))),
+    [answers.rows, filters, state.filters, typed],
+  )
+  const about = useMemo(() => {
+    const fields = new Map(detail.schema.fields.map((f) => [f.key, f]))
+    return new Map(answers.columns.map((key, at) => [key, { at, kind: fields.get(key)?.kind }]))
+  }, [detail, answers.columns])
+  const columnVisibility = useMemo(() => Object.fromEntries(hidden.map((h) => [h, false])), [hidden])
+
+  const table = useTable({ features, columns, data, columnResizeMode: "onChange", state: { columnVisibility } })
+
+  const rows = table.getRowModel().rows
+  const headers = table.getHeaderGroups()[0]?.headers ?? []
+  const down = useVirtualizer({ count: rows.length, getScrollElement: () => scroller.current, estimateSize: () => ROW, overscan: 12 })
+  const across = useVirtualizer({
+    horizontal: true,
+    count: headers.length,
+    getScrollElement: () => scroller.current,
+    estimateSize: (i) => headers[i]?.getSize() ?? 180,
+    overscan: 3,
+  })
+  const sizing = table.state.columnSizing
+  // Widths are Table's; Virtual only has to hear that they changed.
+  useMemo(() => across.measure(), [across, sizing, columnVisibility])
+
+  const { sorting } = table.state
+  useEffect(() => scroller.current?.scrollTo({ top: 0 }), [data, sorting])
+
+  const width = NUMBER + across.getTotalSize()
+  const filtered = isFiltered(state.filters)
+  return (
+    <>
+      <div {...stylex.props(panelStyles.bar)}>
+        <h2 {...stylex.props(panelStyles.title)}>Answers</h2>
+        <span aria-live="polite">{data.length < answers.rows.length ? `${data.length.toLocaleString("en")} of ${answers.rows.length.toLocaleString("en")}` : answers.rows.length.toLocaleString("en")}</span>
+        <div {...stylex.props(panelStyles.tools)}>
+          <SearchInput compact label="Search answers" value={state.typed} onChange={(typed) => change({ typed })} />
+          {filters.length > 0 && <FilterMenu fields={filters} value={state.filters} onChange={(filters) => change({ filters })} />}
+          <SearchMenu label="Find a question" none="No question with that name." trigger={<IconButton icon={Columns3} label="Columns" active={hidden.length > 0} />}>
+            {columns.map((c) => (
+              <TickItem key={c.id} label={c.header} checked={!hidden.includes(c.id)} onChange={(on) => setPrefs({ hidden: on ? hidden.filter((h) => h !== c.id) : [...hidden, c.id] })} />
+            ))}
+          </SearchMenu>
+          {languages.length > 1 && (
+            <Menu
+              trigger={<IconButton icon={Languages} label="Language of the questions" />}
+              items={languages.map((l, i) => ({
+                label: l || "Default language",
+                on: i === language,
+                onClick: () => {
+                  onLanguage(i)
+                  // They name answers in the language before.
+                  if (i !== language) change({ filters: {} })
+                },
+              }))}
+            />
+          )}
+        </div>
+      </div>
+      {filtered && (
+        <div {...stylex.props(styles.chips)}>
+          <FilterChips fields={filters} value={state.filters} onChange={(filters) => change({ filters })} />
+        </div>
+      )}
+      <div ref={scroller} tabIndex={0} role="grid" aria-label="Answers" aria-rowcount={rows.length + 1} {...stylex.props(styles.table)}>
+        <div role="row" {...stylex.props(styles.head)} style={{ width }}>
+          <div {...stylex.props(styles.corner)} />
+          {across.getVirtualItems().map((v) => {
+            const header = headers[v.index]
+            if (!header) return null
+            const sorted = header.column.getIsSorted()
+            const kind = about.get(header.id)?.kind
+            return (
+              <div key={header.id} role="columnheader" aria-sort={sorted === "asc" ? "ascending" : sorted ? "descending" : "none"} {...stylex.props(styles.th)} style={{ left: NUMBER + v.start, width: v.size }}>
+                <button type="button" onClick={header.column.getToggleSortingHandler()} title={String(header.column.columnDef.header)} {...stylex.props(styles.sort)}>
+                  {kind && <KindIcon kind={kind} size={13} />}
+                  <span {...stylex.props(styles.cut)}>{String(header.column.columnDef.header)}</span>
+                  {sorted === "asc" && <ArrowUp size={13} aria-hidden />}
+                  {sorted === "desc" && <ArrowDown size={13} aria-hidden />}
+                </button>
+                <div onMouseDown={header.getResizeHandler()} onTouchStart={header.getResizeHandler()} onDoubleClick={() => header.column.resetSize()} {...stylex.props(styles.grip)} />
+              </div>
+            )
+          })}
+        </div>
+        <div style={{ height: down.getTotalSize(), width, position: "relative" }}>
+          {down.getVirtualItems().map((r) => {
+            const row = rows[r.index]
+            if (!row) return null
+            return (
+              <div key={row.id} role="row" aria-rowindex={r.index + 2} {...stylex.props(styles.tr)} style={{ transform: `translateY(${r.start}px)`, width }}>
+                <div {...stylex.props(styles.number)}>{r.index + 1}</div>
+                {across.getVirtualItems().map((v) => (
+                  <div key={v.key} role="gridcell" data-selectable {...stylex.props(styles.td)} style={{ left: NUMBER + v.start, width: v.size }}>
+                    {row.original[about.get(headers[v.index]?.id ?? "")?.at ?? 0]}
+                  </div>
+                ))}
+              </div>
+            )
+          })}
+        </div>
+        {rows.length === 0 && (
+          <div {...stylex.props(styles.none)}>
+            <Empty small icon={SearchX} title="No submission matches" action={<Button onClick={() => change({ typed: "", filters: {} })}>{typed && filtered ? "Clear the search and filters" : typed ? "Clear the search" : "Clear filters"}</Button>} />
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+const styles = stylex.create({
+  page: { display: "flex", flexDirection: "column", gap: space[5], height: "100%", paddingInline: space[8], paddingTop: space[6], paddingBottom: space[6] },
+  top: { display: "flex", flexDirection: "column", flexShrink: 0, gap: space[4] },
+  panel: { flexShrink: 1, flexGrow: 1, minHeight: 0 },
+  chips: { flexShrink: 0, paddingBlock: space[2], paddingInline: space[4], borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: colors.border },
+  table: { flexGrow: 1, minHeight: 0, overflow: "auto", outline: "none", fontSize: font.ui },
+  head: { position: "sticky", top: 0, zIndex: 2, height: ROW, minWidth: "100%", backgroundColor: colors.card, borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: colors.border },
+  corner: { position: "sticky", left: 0, zIndex: 3, width: NUMBER, height: "100%", backgroundColor: colors.card },
+  th: { position: "absolute", top: 0, height: "100%", display: "flex" },
+  sort: {
+    display: "flex",
+    alignItems: "center",
+    gap: space[1],
+    width: "100%",
+    paddingInline: space[2],
+    fontWeight: 500,
+    color: { default: colors.mutedForeground, ":hover": colors.foreground },
+    outline: "none",
+    cursor: "pointer",
+    textDecoration: { default: "none", ":focus-visible": "underline" },
+  },
+  cut: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  grip: { position: "absolute", top: 6, bottom: 6, right: 0, width: 7, cursor: "col-resize", borderRightWidth: 1, borderRightStyle: "solid", borderRightColor: { default: colors.border, ":hover": colors.primary } },
+  tr: { position: "absolute", top: 0, left: 0, height: ROW, minWidth: "100%", borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: colors.border, backgroundColor: { default: "transparent", ":hover": `color-mix(in oklch, ${colors.muted} 50%, transparent)` } },
+  number: { position: "sticky", left: 0, zIndex: 1, display: "flex", alignItems: "center", justifyContent: "flex-end", width: NUMBER, height: "100%", paddingInlineEnd: space[3], color: colors.mutedForeground, backgroundColor: colors.card, fontSize: font.xs, fontVariantNumeric: "tabular-nums" },
+  td: { position: "absolute", top: 0, height: "100%", paddingInline: space[2], lineHeight: `${ROW}px`, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  none: { position: "sticky", left: 0, width: "100%" },
+})

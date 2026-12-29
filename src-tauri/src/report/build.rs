@@ -1,0 +1,552 @@
+//! Makes the finished files from a template, a design and submissions.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use chrono::{NaiveDate, NaiveTime};
+use serde::Serialize;
+use serde_json::Value;
+use ts_rs::TS;
+
+use super::model::{Auto, CellContent, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Split};
+use super::values::{self, Record, Written, compare, plain_number, split_link, write_answer, write_date};
+use crate::bs_date::to_ascii_digits;
+use crate::error::{Error, Result};
+use crate::kobo::form::{Field, FieldKind, FormSchema};
+use crate::xlsx::refs::CellRef;
+use crate::xlsx::{Block, CellOut, GroupRows, Package, SheetFill, fill_sheet, recalculate};
+
+pub struct Source<'a> {
+    pub template: &'a [u8],
+    /// The name the template file had: the fallback for the output's name.
+    pub report_name: &'a str,
+    pub design: &'a Design,
+    pub schema: &'a FormSchema,
+    pub submissions: &'a [Value],
+    /// The other forms of `design.links`, in the same order.
+    pub linked: &'a [(FormSchema, Vec<Value>)],
+    pub today: NaiveDate,
+}
+
+#[derive(Debug, Clone)]
+pub struct Built {
+    /// Without folder or ending. Several files can have the same one.
+    pub name: String,
+    pub extension: &'static str,
+    pub bytes: Vec<u8>,
+    /// Submissions in it.
+    pub submissions: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Outcome {
+    /// Submissions that matched, over all files.
+    pub used: usize,
+    pub total: usize,
+    pub warnings: Vec<String>,
+}
+
+/// The letters offices number groups with.
+const LETTERS: [&str; 33] = [
+    "क", "ख", "ग", "घ", "ङ", "च", "छ", "ज", "झ", "ञ", "ट", "ठ", "ड", "ढ", "ण", "त", "थ", "द", "ध", "न", "प", "फ", "ब",
+    "भ", "म", "य", "र", "ल", "व", "श", "ष", "स", "ह",
+];
+
+struct Context<'a> {
+    source: &'a Source<'a>,
+    fields: HashMap<String, &'a Field>,
+}
+
+/// What the pieces of one cell are about.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    /// The entry a list cell belongs to; none for cells about many submissions.
+    one: Option<&'a Record>,
+    many: &'a [&'a Record],
+    row_number: usize,
+    number_in_group: usize,
+    group: usize,
+}
+
+/// Makes the files one after another. `each` gets every finished file and how many there will be,
+/// and says whether to go on.
+pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>) -> Result<Outcome> {
+    let mut fields: HashMap<String, &Field> = source.schema.fields.iter().map(|f| (f.key.clone(), f)).collect();
+    for (link, (schema, _)) in source.design.links.iter().zip(source.linked) {
+        fields.extend(schema.fields.iter().map(|f| (format!("{}:{}", link.id, f.key), f)));
+    }
+    let ctx = Context { source, fields };
+    let records = ctx.records();
+    let mut outcome = Outcome { total: records.len(), ..Default::default() };
+
+    for key in source.design.used_keys() {
+        if !ctx.fields.contains_key(key) && !source.schema.repeats.iter().any(|r| r.key == key) {
+            let name = split_link(key).1.rsplit('/').next().unwrap_or(key);
+            outcome.warnings.push(format!("The question “{name}” is no longer in the form, so its cells stay empty."));
+        }
+    }
+
+    // A submission is used when at least one sheet wants it.
+    let lists: Vec<Option<&ListDesign>> = source.design.sheets.iter().map(|s| s.list.as_ref()).collect();
+    let wanted: Vec<&Record> = records
+        .iter()
+        .filter(|r| lists.is_empty() || lists.iter().any(|l| l.is_none_or(|l| ctx.passes(r, &l.filters))))
+        .collect();
+    outcome.used = wanted.len();
+    if wanted.is_empty() {
+        return Ok(outcome);
+    }
+
+    let parts: Vec<Vec<&Record>> = match &source.design.split {
+        Split::OneFile => vec![wanted],
+        Split::PerSubmission => wanted.into_iter().map(|r| vec![r]).collect(),
+        Split::PerValue { key } => {
+            let mut parts: Vec<(Option<String>, Vec<&Record>)> = Vec::new();
+            for r in wanted {
+                let value = r.text(key);
+                match parts.iter_mut().find(|(v, _)| *v == value) {
+                    Some((_, list)) => list.push(r),
+                    None => parts.push((value, vec![r])),
+                }
+            }
+            parts.into_iter().map(|(_, list)| list).collect()
+        }
+    };
+
+    let template = Package::open(source.template)?;
+    let extension = if template.has_macros() { "xlsm" } else { "xlsx" };
+    let mut calculated = true;
+    for part in &parts {
+        let mut package = template.clone();
+        package.make_plain_workbook()?;
+        for sheet in &source.design.sheets {
+            if let Some(fill) = ctx.sheet(sheet, part)? {
+                fill_sheet(&mut package, &fill)?;
+            }
+        }
+        let (bytes, values) = recalculate(package)?;
+        calculated &= values;
+        if !each(Built { name: ctx.file_name(part), extension, bytes, submissions: part.len() }, parts.len())? {
+            break;
+        }
+    }
+    if !calculated {
+        outcome.warnings.push("Some formulas are calculated when you open the file in Excel.".into());
+    }
+    Ok(outcome)
+}
+
+impl<'a> Context<'a> {
+    /// Submissions, oldest first, with the answers of linked forms added.
+    fn records(&self) -> Vec<Record> {
+        let mut records = values::records(self.source.schema, self.source.submissions);
+        records.sort_by(|a, b| a.submitted.cmp(&b.submitted));
+        for (link, (schema, rows)) in self.source.design.links.iter().zip(self.source.linked) {
+            let mut others = values::records(schema, rows);
+            others.sort_by(|a, b| a.submitted.cmp(&b.submitted));
+            // Later ones replace earlier ones: the newest counts.
+            let by_answer: HashMap<String, &Record> =
+                others.iter().filter_map(|r| Some((r.text(&link.other_key)?, r))).collect();
+            for record in &mut records {
+                let Some(other) = record.text(&link.this_key).and_then(|v| by_answer.get(&v)) else { continue };
+                let added: Vec<(String, Value)> =
+                    other.answers.iter().map(|(k, v)| (format!("{}:{k}", link.id), v.clone())).collect();
+                record.answers.extend(added);
+            }
+        }
+        records
+    }
+
+    fn passes(&self, record: &Record, filters: &[Filter]) -> bool {
+        filters.iter().filter(|f| !f.key.is_empty()).all(|f| {
+            let answer = record.text(&f.key);
+            let kind = self.fields.get(&f.key).map(|x| x.kind);
+            let value = f.value.trim();
+            let same = |a: &str| match kind {
+                Some(FieldKind::SelectMany) => a.split_whitespace().any(|c| c == value),
+                Some(FieldKind::DateTime) => a.get(..value.len()) == Some(value),
+                _ => a == value || compare(Some(a), Some(value)) == Ordering::Equal,
+            };
+            // A day includes all of its hours: up to the 5th means through its last minute.
+            let day = |a: &str| match kind {
+                Some(FieldKind::DateTime | FieldKind::Date) => a.chars().take(value.len().max(10)).collect(),
+                _ => a.to_owned(),
+            };
+            match f.op {
+                FilterOp::Answered => answer.is_some(),
+                FilterOp::NotAnswered => answer.is_none(),
+                // Not filled in yet: it filters nothing, instead of everything.
+                _ if value.is_empty() => true,
+                FilterOp::Is => answer.is_some_and(|a| same(&a)),
+                FilterOp::IsNot => !answer.is_some_and(|a| same(&a)),
+                FilterOp::Contains => answer.is_some_and(|a| {
+                    let label = self.display(record, &f.key);
+                    let value = value.to_lowercase();
+                    a.to_lowercase().contains(&value) || label.to_lowercase().contains(&value)
+                }),
+                FilterOp::AtLeast => answer.is_some_and(|a| compare(Some(&day(&a)), Some(value)) != Ordering::Less),
+                FilterOp::AtMost => answer.is_some_and(|a| compare(Some(&day(&a)), Some(value)) != Ordering::Greater),
+            }
+        })
+    }
+
+    fn display(&self, record: &Record, key: &str) -> String {
+        let field = self.fields.get(key).copied();
+        write_answer(record, key, field, &Format::default(), self.source.design.language).into_text(Default::default())
+    }
+
+    fn sheet(&self, design: &SheetDesign, records: &[&Record]) -> Result<Option<SheetFill>> {
+        if design.cells.is_empty() && design.list.is_none() {
+            return Ok(None);
+        }
+        let mut cells: Vec<(CellRef, &CellContent)> = Vec::new();
+        for (address, content) in &design.cells {
+            let at = CellRef::parse(address).ok_or_else(|| Error::msg(format!("“{address}” is not a cell.")))?;
+            cells.push((at, content));
+        }
+        let mut fill = SheetFill { sheet: design.name.clone(), ..Default::default() };
+        let Some(list) = &design.list else {
+            let scope = Scope::about(records);
+            fill.fixed = cells.iter().map(|(at, c)| ((at.row, at.col), self.cell(c, &scope))).collect();
+            fill.grow_rows = true;
+            return Ok(Some(fill));
+        };
+
+        fill.grow_rows = list.grow_rows;
+        let group_by = list.group.as_ref().filter(|g| !g.by.is_empty());
+        let block = Block {
+            head: group_by.and_then(|g| g.head_row),
+            row: list.row,
+            last: list.last_row.max(list.row),
+            foot: group_by.and_then(|g| g.foot_row),
+        };
+        let mut kept: Vec<&Record> = records.iter().copied().filter(|r| self.passes(r, &list.filters)).collect();
+        if let Some(key) = list.newest_per.as_deref().filter(|k| !k.is_empty()) {
+            // Records come oldest first, so the last one with an answer is the newest.
+            let newest: HashMap<String, *const Record> =
+                kept.iter().filter_map(|r| Some((r.text(key)?, *r as *const Record))).collect();
+            kept.retain(|r| r.text(key).is_none_or(|v| newest.get(&v) == Some(&(*r as *const Record))));
+        }
+        let entries: Vec<Record> = match list.repeat.as_deref().filter(|r| !r.is_empty()) {
+            Some(repeat) => kept.iter().flat_map(|r| entries_of(r, repeat)).collect(),
+            None => kept.iter().map(|r| (*r).clone()).collect(),
+        };
+        let mut rows: Vec<&Record> = entries.iter().collect();
+        rows.sort_by(|a, b| {
+            for s in list.sort.iter().filter(|s| !s.key.is_empty()) {
+                let (x, y) = (self.sort_value(a, &s.key), self.sort_value(b, &s.key));
+                // No answer stays last in both directions.
+                let order = match (s.descending, x.is_some() && y.is_some()) {
+                    (true, true) => compare(y.as_deref(), x.as_deref()),
+                    _ => compare(x.as_deref(), y.as_deref()),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            Ordering::Equal
+        });
+
+        let groups: Vec<Vec<&Record>> = match group_by {
+            None => vec![rows],
+            Some(g) => {
+                let mut groups: Vec<(Option<String>, Vec<&Record>)> = Vec::new();
+                for r in rows {
+                    let value = r.text(&g.by);
+                    match groups.iter_mut().find(|(v, _)| *v == value) {
+                        Some((_, list)) => list.push(r),
+                        None => groups.push((value, vec![r])),
+                    }
+                }
+                // In the order the form lists its choices, else by value.
+                let choices = self.fields.get(&g.by).map(|f| f.choices.as_slice()).unwrap_or_default();
+                let place = |v: &Option<String>| {
+                    v.as_ref().and_then(|v| choices.iter().position(|c| c.name == *v)).unwrap_or(usize::MAX)
+                };
+                groups.sort_by(|(a, _), (b, _)| {
+                    place(a).cmp(&place(b)).then_with(|| compare(a.as_deref(), b.as_deref()))
+                });
+                groups.into_iter().map(|(_, list)| list).collect()
+            }
+        };
+
+        let about = Scope::about(&kept);
+        for (at, content) in &cells {
+            if at.row < block.start() || at.row > block.end() {
+                fill.fixed.insert((at.row, at.col), self.cell(content, &about));
+            }
+        }
+        let mut number = 0;
+        for (g, rows) in groups.iter().enumerate() {
+            let mut out = GroupRows::default();
+            let scope = Scope { one: None, many: rows, row_number: 0, number_in_group: 0, group: g };
+            for (at, content) in &cells {
+                if (block.start()..block.row).contains(&at.row) || (block.last + 1..=block.end()).contains(&at.row) {
+                    out.cells.insert((at.row, at.col), self.cell(content, &scope));
+                }
+            }
+            for (i, record) in rows.iter().enumerate() {
+                number += 1;
+                let scope = Scope { one: Some(record), row_number: number, number_in_group: i + 1, ..scope };
+                out.entries.push(
+                    cells
+                        .iter()
+                        .filter(|(at, _)| at.row == block.row)
+                        .map(|(at, c)| (at.col, self.cell(c, &scope)))
+                        .collect(),
+                );
+            }
+            fill.groups.push(out);
+        }
+        if number == 0 {
+            // An empty list keeps one row, with nothing in the cells that would have had answers.
+            let nothing = |wanted: &dyn Fn(u32) -> bool| {
+                cells
+                    .iter()
+                    .filter(|(at, _)| wanted(at.row))
+                    .map(|(at, _)| ((at.row, at.col), CellOut::default()))
+                    .collect::<HashMap<_, _>>()
+            };
+            fill.groups = vec![GroupRows {
+                cells: nothing(&|r| {
+                    (block.start()..block.row).contains(&r) || (block.last + 1..=block.end()).contains(&r)
+                }),
+                entries: vec![nothing(&|r| r == block.row).into_iter().map(|((_, col), out)| (col, out)).collect()],
+            }];
+        }
+        fill.block = Some(block);
+        Ok(Some(fill))
+    }
+
+    /// Choices sort as the form lists them; everything else by the answer.
+    fn sort_value(&self, record: &Record, key: &str) -> Option<String> {
+        let answer = record.text(key)?;
+        let place = self.fields.get(key).and_then(|f| f.choices.iter().position(|c| c.name == answer));
+        Some(place.map_or(answer, |p| p.to_string()))
+    }
+
+    fn cell(&self, content: &CellContent, scope: &Scope) -> CellOut {
+        match content.parts.as_slice() {
+            [] => CellOut::default(),
+            // On its own an answer keeps its type: a number can be added up.
+            [part] => {
+                let (written, digits) = self.part(part, scope);
+                written.into_cell(digits)
+            }
+            parts => {
+                let texts: Vec<String> = parts
+                    .iter()
+                    .map(|p| {
+                        let (written, digits) = self.part(p, scope);
+                        written.into_text(digits)
+                    })
+                    .collect();
+                // Only the words around missing answers would be left: leave the cell empty.
+                let answered = parts.iter().zip(&texts).any(|(p, t)| !matches!(p, Part::Text { .. }) && !t.is_empty());
+                let has_answers = parts.iter().any(|p| !matches!(p, Part::Text { .. }));
+                if has_answers && !answered {
+                    return CellOut::default();
+                }
+                CellOut::text(texts.concat().trim_matches([' ', '\n', '\r', '\t']))
+            }
+        }
+    }
+
+    fn part(&self, part: &Part, scope: &Scope) -> (Written, super::model::Digits) {
+        match part {
+            Part::Text { text } => (Written::Text(text.clone()), Default::default()),
+            Part::Field { key, format } => {
+                let field = self.fields.get(key).copied();
+                let language = self.source.design.language;
+                let records = scope.one.as_ref().map_or(scope.many, std::slice::from_ref);
+                let written = match self.opened(key, records) {
+                    Some((key, entries)) => {
+                        let write = |r: &Record| write_answer(r, key, field, format, language);
+                        match (scope.one, entries.as_slice()) {
+                            (Some(_), [entry]) => write(entry),
+                            // Two members of the same age are two answers.
+                            (Some(_), [_, ..]) => {
+                                let texts = entries.iter().map(|r| write(r).into_text(format.digits));
+                                let texts: Vec<String> = texts.filter(|t| !t.is_empty()).collect();
+                                Written::Text(texts.join(format.separator.as_deref().unwrap_or(", ")))
+                            }
+                            _ => self.pick(key, format, &entries.iter().collect::<Vec<_>>(), write),
+                        }
+                    }
+                    None => {
+                        let write = |r: &Record| write_answer(r, key, field, format, language);
+                        match scope.one {
+                            Some(record) => write(record),
+                            None => self.pick(key, format, scope.many, write),
+                        }
+                    }
+                };
+                (written, format.digits)
+            }
+            Part::Auto { what, format } => {
+                let number = |n: usize| Written::Number(n as f64);
+                let written = match what {
+                    Auto::RowNumber => number(scope.row_number),
+                    Auto::NumberInGroup => number(scope.number_in_group),
+                    Auto::GroupNumber => number(scope.group + 1),
+                    Auto::GroupLetter => match LETTERS.get(scope.group) {
+                        Some(letter) => Written::Text((*letter).into()),
+                        None => number(scope.group + 1),
+                    },
+                    Auto::Count => number(scope.many.len()),
+                    Auto::Today => write_date(self.source.today.and_time(NaiveTime::MIN), false, format),
+                };
+                (written, format.digits)
+            }
+        }
+    }
+
+    /// The entries that hold a question of a repeating group, when `records` are not entries of
+    /// that group themselves, and the question's name in them.
+    fn opened<'k>(&self, key: &'k str, records: &[&Record]) -> Option<(&'k str, Vec<Record>)> {
+        let repeat = self.fields.get(key)?.repeat.as_deref()?;
+        if records.iter().any(|r| r.get(key).is_some()) {
+            return None;
+        }
+        // Inside a linked form's group the names have no link in front of them.
+        let (link, name) = split_link(key);
+        let repeat = link.map_or_else(|| repeat.to_owned(), |l| format!("{l}:{repeat}"));
+        let entries: Vec<Record> = records.iter().flat_map(|r| entries_of(r, &repeat)).collect();
+        (!entries.is_empty()).then_some((name, entries))
+    }
+
+    /// One value out of many submissions.
+    fn pick(&self, key: &str, format: &Format, records: &[&Record], write: impl Fn(&Record) -> Written) -> Written {
+        let answered = || records.iter().copied().filter(|r| r.get(key).is_some());
+        let nothing = || match records.first() {
+            Some(_) => write(&Record::default()),
+            None => Written::Nothing,
+        };
+        let by_value = |a: &&Record, b: &&Record| compare(a.text(key).as_deref(), b.text(key).as_deref());
+        match format.pick {
+            Pick::Newest => answered().max_by(|a, b| a.submitted.cmp(&b.submitted)).map_or_else(nothing, &write),
+            Pick::Oldest => answered().min_by(|a, b| a.submitted.cmp(&b.submitted)).map_or_else(nothing, &write),
+            Pick::Smallest => answered().min_by(by_value).map_or_else(nothing, &write),
+            Pick::Largest => answered().max_by(by_value).map_or_else(nothing, &write),
+            Pick::Sum => {
+                let numbers: Vec<f64> = answered()
+                    .filter_map(|r| match write(r) {
+                        Written::Number(n) => Some(n),
+                        Written::Text(t) => plain_number(&to_ascii_digits(&t)),
+                        _ => None,
+                    })
+                    .collect();
+                if numbers.is_empty() { nothing() } else { Written::Number(numbers.iter().sum()) }
+            }
+            Pick::All => {
+                let mut texts: Vec<String> = Vec::new();
+                for r in answered() {
+                    let text = write(r).into_text(format.digits);
+                    if !text.is_empty() && !texts.contains(&text) {
+                        texts.push(text);
+                    }
+                }
+                if texts.is_empty() {
+                    return nothing();
+                }
+                Written::Text(texts.join(format.separator.as_deref().unwrap_or(", ")))
+            }
+        }
+    }
+
+    fn file_name(&self, records: &[&Record]) -> String {
+        let scope = Scope::about(records);
+        let text: String = self
+            .source
+            .design
+            .file_name
+            .iter()
+            .map(|p| {
+                let (written, digits) = self.part(p, &scope);
+                written.into_text(digits)
+            })
+            .collect();
+        let name = safe_file_name(&text);
+        if name.is_empty() { safe_file_name(self.source.report_name) } else { name }
+    }
+}
+
+impl<'a> Scope<'a> {
+    fn about(records: &'a [&'a Record]) -> Self {
+        Scope { one: None, many: records, row_number: 1, number_in_group: 1, group: 0 }
+    }
+}
+
+/// The entries of a repeating group, each with the answers of its submission around it.
+/// A repeat inside a repeat gives one row per innermost entry.
+fn entries_of(record: &Record, repeat: &str) -> Vec<Record> {
+    for (key, value) in &record.answers {
+        let Value::Array(items) = value else { continue };
+        if key != repeat && !repeat.starts_with(&format!("{key}/")) {
+            continue;
+        }
+        let rows: Vec<Record> = items
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|item| {
+                let mut entry = record.clone();
+                entry.answers.remove(key);
+                entry.answers.extend(item.clone());
+                entry
+            })
+            .collect();
+        return if key == repeat { rows } else { rows.iter().flat_map(|r| entries_of(r, repeat)).collect() };
+    }
+    vec![]
+}
+
+/// Works on Windows, macOS and Linux: no forbidden characters or names, not too long.
+pub fn safe_file_name(text: &str) -> String {
+    let cleaned: String =
+        text.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    let mut name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    // File systems count bytes, and a Devanagari letter is three of them.
+    while name.len() > 180 {
+        name.pop();
+    }
+    let name = name.trim_matches(['.', ' ', '-']).to_owned();
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if reserved { format!("{name}_") } else { name }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn names_files_safely() {
+        assert_eq!(safe_file_name("सिंचाई 2083/84: सूची?"), "सिंचाई 2083-84- सूची");
+        assert_eq!(safe_file_name("con"), "con_");
+        assert_eq!(safe_file_name("  ../../etc  "), "etc");
+        assert!(safe_file_name(&"क".repeat(200)).len() <= 180);
+    }
+
+    #[test]
+    fn opens_repeats_inside_repeats() {
+        let r = Record::of(&json!({
+            "name": "x",
+            "g/farm": [
+                {"g/farm/no": 1, "g/farm/crop": [{"g/farm/crop/c": "a"}, {"g/farm/crop/c": "b"}]},
+                {"g/farm/no": 2},
+            ],
+        }));
+        assert_eq!(entries_of(&r, "g/farm").len(), 2);
+        let crops = entries_of(&r, "g/farm/crop");
+        assert_eq!(crops.len(), 2);
+        assert_eq!(crops[1].text("g/farm/crop/c").as_deref(), Some("b"));
+        assert_eq!(crops[1].text("g/farm/no").as_deref(), Some("1"));
+        assert_eq!(crops[1].text("name").as_deref(), Some("x"));
+    }
+}
