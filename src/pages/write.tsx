@@ -120,7 +120,7 @@ function Loaded({ report, form }: { report: Report; form: FormDetail }) {
           <LinkButton to="/reports/$id/design" params={{ id }} search={{ view: "result" }} icon={Eye}>
             See the result
           </LinkButton>
-          {/* What is written for each person belongs to them, also in their other documents. */}
+          {/* What is written for each submission belongs to it, also in its other documents. */}
           {asksText && files.length === 0 && Object.keys(word.written).length > 0 && (
             <Button icon={Eraser} onClick={empty}>
               Empty all fields

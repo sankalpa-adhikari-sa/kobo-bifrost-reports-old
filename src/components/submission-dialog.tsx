@@ -1,10 +1,11 @@
 // One submission to read through, and to correct for the reports. KoboToolbox is never changed.
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { PencilLine, Undo2 } from "lucide-react"
+import { FileText, PencilLine, Undo2 } from "lucide-react"
 import { useCallback, useMemo, useRef, useState } from "react"
 
 import { KindIcon } from "@/components/kind-icon"
+import { LinkButton } from "@/components/link-button"
 import { Button } from "@/components/ui/button"
 import { Checkbox, Input, SearchInput, Switch } from "@/components/ui/controls"
 import { Dialog } from "@/components/ui/dialog"
@@ -19,24 +20,17 @@ import { moment } from "@/lib/format"
 import { labelIn } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
-export type Shown = { id: number; /** The question to start at. */ key?: string; /** Start with changing it. */ edit?: boolean; /** What this person is called where it was opened. */ who?: string }
+export type Shown = { id: number; /** The question to start at. */ key?: string; /** Start with changing it. */ edit?: boolean; /** What it is called where it was opened. */ who?: string }
 
 const FIXED: readonly Field["kind"][] = ["photo", "media", "location"]
 
-export function SubmissionDialog({ uid, shown, language, onClose }: { uid: string; shown: Shown | null; language: number; onClose: () => void }) {
+/** `documents`: it has some, on a page of its own. */
+export function SubmissionDialog({ uid, shown, language, documents, onClose }: { uid: string; shown: Shown | null; language: number; documents?: boolean; onClose: () => void }) {
   // Kept while the window fades out.
   const last = useRef(shown)
   if (shown) last.current = shown
   const id = last.current?.id ?? 0
-  const submission = useQuery({ ...queries.submission(uid, id, language), enabled: !!shown })
-  const form = useQuery({ ...queries.form(uid), enabled: !!shown })
-  const leaveOut = useMutation({
-    mutationFn: (on: boolean) => api.leaveOut(uid, id, on),
-    onSuccess: () => answersChanged(uid),
-    onError: (e) => toast.problem(e),
-  })
-  const { data } = submission
-  const error = submission.error ?? form.error
+  const { data } = useQuery({ ...queries.submission(uid, id, language), enabled: !!shown })
   return (
     <Dialog
       wide
@@ -44,22 +38,45 @@ export function SubmissionDialog({ uid, shown, language, onClose }: { uid: strin
       onClose={onClose}
       title={last.current?.who ?? data?.who ?? "…"}
       description={data && `Sent ${moment(data.submitted)}. Corrections count for your reports on this computer. KoboToolbox stays as it is.`}
+      footer={
+        documents &&
+        data &&
+        !data.leftOut && (
+          <LinkButton to="/forms/$uid/$id" params={{ uid, id }} icon={FileText}>
+            Open its documents
+          </LinkButton>
+        )
+      }
     >
-      {error && <ProblemNotice error={error} />}
-      {!error && !(data && form.data) && <ProgressBar label="Reading the submission…" value={null} />}
-      {data && form.data && !error && (
-        <>
-          <div {...stylex.props(styles.leave)}>
-            <Switch label="Leave out of every report" help="For one that was sent twice, or only to try the form." checked={data.leftOut} onChange={(on) => leaveOut.mutate(on)} />
-          </div>
-          <AnswerList key={`${id}-${last.current?.key}`} uid={uid} submission={data} fields={form.data.schema.fields} language={language} start={last.current} />
-        </>
-      )}
+      {last.current && <SubmissionAnswers key={`${id}-${last.current.key}`} uid={uid} id={id} language={language} start={last.current} />}
     </Dialog>
   )
 }
 
-function AnswerList({ uid, submission, fields, language, start }: { uid: string; submission: Submission; fields: Field[]; language: number; start: Shown | null }) {
+/** All answers of a submission, to read and to correct. `short`: scrolls by itself between other things. */
+export function SubmissionAnswers({ uid, id, language, start = null, short }: { uid: string; id: number; language: number; start?: Shown | null; short?: boolean }) {
+  const submission = useQuery(queries.submission(uid, id, language))
+  const form = useQuery(queries.form(uid))
+  const leaveOut = useMutation({
+    mutationFn: (on: boolean) => api.leaveOut(uid, id, on),
+    onSuccess: () => answersChanged(uid),
+    onError: (e) => toast.problem(e),
+  })
+  const { data } = submission
+  const error = submission.error ?? form.error
+  if (error) return <ProblemNotice error={error} />
+  if (!data || !form.data) return <ProgressBar label="Reading the submission…" value={null} />
+  return (
+    <>
+      <div {...stylex.props(styles.leave)}>
+        <Switch label="Leave out of every report" help="For one that was sent twice, or only to try the form." checked={data.leftOut} onChange={(on) => leaveOut.mutate(on)} />
+      </div>
+      <AnswerList uid={uid} submission={data} fields={form.data.schema.fields} language={language} start={start} short={short} />
+    </>
+  )
+}
+
+function AnswerList({ uid, submission, fields, language, start, short }: { uid: string; submission: Submission; fields: Field[]; language: number; start: Shown | null; short?: boolean }) {
   const byKey = useMemo(() => new Map(fields.map((f) => [f.key, f])), [fields])
   const [typed, setTyped] = useState("")
   const [empty, setEmpty] = useState(false)
@@ -78,7 +95,7 @@ function AnswerList({ uid, submission, fields, language, start }: { uid: string;
   return (
     <>
       <SearchInput fill label="Find a question or an answer" value={typed} onChange={setTyped} />
-      <ul {...stylex.props(styles.list)}>
+      <ul {...stylex.props(styles.list, short && styles.short)}>
         {rows.map(({ answer, field, label }) => (
           <li key={answer.key} ref={answer.key === start?.key ? first : undefined} {...stylex.props(styles.row, answer.key === start?.key && styles.rowOn)}>
             <div {...stylex.props(styles.line)}>
@@ -198,6 +215,7 @@ function typedOf(field: Field, raw: string): string {
 const styles = stylex.create({
   leave: { paddingBlock: space[2.5], paddingInline: space[3], borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg },
   list: { flexShrink: 1, minHeight: 160, overflowY: "auto", borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg },
+  short: { maxHeight: 420 },
   row: { paddingBlock: space[2], paddingInline: space[3], borderTopWidth: { default: 1, ":first-child": 0 }, borderTopStyle: "solid", borderTopColor: colors.border },
   rowOn: { backgroundColor: `color-mix(in oklch, ${colors.primary} 7%, transparent)` },
   line: { display: "flex", alignItems: "center", gap: space[3] },

@@ -550,7 +550,8 @@ async fn a_person_has_all_documents() {
 
     let made = app.make_documents("aForm1", 2, &[agreement, board], |_| {}).await.unwrap();
     assert_eq!((made.files.len(), made.outcome.warnings.len()), (2, 0), "{:?}", made.outcome.warnings);
-    assert!(made.files.iter().all(|f| f.folder.ends_with("People/व्यक्ति 2")), "{}", made.files[0].folder);
+    let folders: Vec<_> = made.files.iter().map(|f| f.folder.rsplit(['/', '\\']).next().unwrap()).collect();
+    assert_eq!(folders, ["१ सम्झौता", "२ बोर्ड"], "where the reports put theirs");
     let text = |id| docx::text_of(&std::fs::read(app.file_path(id).unwrap()).unwrap());
     let first = text(made.files[0].id);
     assert!(first.starts_with("७\nश्री व्यक्ति २, मिति २०८३/९/१\nखर्च २,०००.०० को ५०% ले १,०००.००"), "{first}");
@@ -592,11 +593,13 @@ async fn a_person_has_all_documents() {
     app.save_design(board, &design).unwrap();
     assert!(boards().await.iter().all(|f| text(f.id).ends_with("सम्झौता २०८३/१०/५\n")));
 
-    // Two people with one name have a folder each.
+    // Of two people with one name, neither file replaces the other.
     server.rows.lock().unwrap()[2]["name"] = json!("व्यक्ति 2");
     app.form("aForm1", true, |_| {}).await.unwrap();
     let made = app.make_documents("aForm1", 3, &[board], |_| {}).await.unwrap();
-    assert!(made.files[0].folder.ends_with("People/व्यक्ति 2 (3)"), "{}", made.files[0].folder);
+    let of_second = app.person("aForm1", 2, |_| {}).await.unwrap().files;
+    assert!(of_second.iter().all(|f| f.id != made.files[0].id && !f.missing));
+    assert!(text(made.files[0].id).starts_with("व्यक्ति २"));
     assert!(made.outcome.warnings[0].contains("still open"));
 
     // All of it is in a backup, and gone with the account.

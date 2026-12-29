@@ -1271,10 +1271,7 @@ impl Core {
         let made = row.clone();
         let stopped = self.stopped.clone();
         let (paths, outcome, whole, facts) = tokio::task::spawn_blocking(move || {
-            let folder = match made.design.split {
-                Split::OneFile => folder,
-                _ => folder.join(safe_file_name(&made.name)),
-            };
+            let folder = folder_of(&folder, &made);
             let mut paths = Vec::new();
             let mut wanted = 0;
             let mut tell = |done, total| {
@@ -1663,6 +1660,14 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&part);
     }
     Ok(done?)
+}
+
+/// Where the files of a report go. Several of them have a folder of their own.
+fn folder_of(output: &Path, report: &ReportRow) -> PathBuf {
+    match report.design.split {
+        Split::OneFile => output.to_owned(),
+        _ => output.join(safe_file_name(&report.name)),
+    }
 }
 
 /// Never replaces a file: people fill in the ones they already have.

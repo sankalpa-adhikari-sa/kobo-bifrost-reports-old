@@ -1,7 +1,8 @@
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { getRouteApi } from "@tanstack/react-router"
+import { getRouteApi, useNavigate } from "@tanstack/react-router"
 import {
+  type SortingState,
   columnResizingFeature,
   columnSizingFeature,
   columnVisibilityFeature,
@@ -12,11 +13,12 @@ import {
   useTable,
 } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { ArrowDown, ArrowUp, Columns3, Inbox, Languages, Plus, RefreshCw, SearchX } from "lucide-react"
+import { ArrowDown, ArrowUp, Columns3, FileText, Files, Inbox, Languages, Plus, RefreshCw, SearchX } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
 import { useListState } from "@/components/data-table"
 import { useDisplayPrefs } from "@/components/display-options"
+import { count, Documents, progressOf, stages } from "@/components/documents"
 import { FilterChips, FilterMenu, SearchMenu } from "@/components/filter-menu"
 import { KindIcon, kindIcons } from "@/components/kind-icon"
 import { LinkButton } from "@/components/link-button"
@@ -33,8 +35,10 @@ import { answerFilters } from "@/lib/answers"
 import { answersChanged, api, queries } from "@/lib/api"
 import type { Answers } from "@/lib/bindings/Answers"
 import type { FormDetail } from "@/lib/bindings/FormDetail"
+import type { People } from "@/lib/bindings/People"
+import type { PersonRow } from "@/lib/bindings/PersonRow"
 import type { Progress } from "@/lib/bindings/Progress"
-import { type FilterField, isFiltered, matchesFilters } from "@/lib/filters"
+import { type FilterField, isFiltered, matchesFilters, optionsIn } from "@/lib/filters"
 import { moment, plural } from "@/lib/format"
 import { labelIn } from "@/lib/questions"
 import { colors, font, space } from "@/styles/tokens.stylex"
@@ -53,6 +57,11 @@ export function FormPage() {
   const labelled = languages.findIndex((_, l) => form.data?.schema.fields.some((f) => !f.name.startsWith("_") && f.labels[l]))
   const language = chosen ?? Math.max(0, labelled)
   const answers = useQuery({ ...queries.answers(uid, language), enabled: !!form.data })
+
+  // Reports that make a file for each submission: its documents.
+  const reports = useQuery(queries.reports)
+  const hasDocuments = !!reports.data?.some((r) => r.formUid === uid && r.perPerson && r.ready)
+  const documents = useQuery({ ...queries.people(uid), enabled: hasDocuments && !!answers.data })
 
   const refresh = useMutation({
     mutationFn: () => api.refreshForm(uid, setProgress),
@@ -82,6 +91,7 @@ export function FormPage() {
         />
         {refresh.isPending && progress && <ProgressBar label={doing(progress)} value={share(progress)} />}
         {error && <ProblemNotice error={error} action={<Button onClick={() => client.resetQueries({ queryKey: ["form", uid] })}>Try again</Button>} />}
+        {hasDocuments && documents.error && <ProblemNotice error={documents.error} action={<Button onClick={() => void documents.refetch()}>Try again</Button>} />}
         {(form.isPending || answers.isPending) && !error && <ProgressBar label="Downloading the submissions…" value={null} />}
       </div>
       {form.data && answers.data && (
@@ -94,6 +104,8 @@ export function FormPage() {
             <AnswersTable
               detail={form.data}
               answers={answers.data}
+              hasDocuments={hasDocuments}
+              made={documents.data}
               language={language}
               onLanguage={setLanguage}
             />
@@ -115,18 +127,47 @@ const features = tableFeatures({
 
 const ROW = 34
 const NUMBER = 56
+/** The column that no question has. */
+const DOCUMENTS = "documents:"
 
-function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormDetail; answers: Answers; language: number; onLanguage: (language: number) => void }) {
+// So that the list is as it was left after looking at one of its submissions.
+const left = new Map<string, { sorting: SortingState; top: number }>()
+
+/** For the order of one that is left out: it has no documents. */
+const NO_ROW: PersonRow = { id: 0, who: "", about: "", submitted: "", documents: [], lastFileAt: null }
+
+/** What the submissions can be filtered by besides their answers. */
+function documentFilters(rows: readonly string[][], { documents }: People, of: (row: string[]) => PersonRow | undefined): FilterField<string[]>[] {
+  const field = (key: string, label: string, icon: FilterField<string[]>["icon"], value: (p: PersonRow) => string): FilterField<string[]> => {
+    const read = (row: string[]) => {
+      const one = of(row)
+      return one ? value(one) : "Left out of every report"
+    }
+    return { key: DOCUMENTS + key, label, icon, value: read, options: optionsIn(rows, read) }
+  }
+  return [field("", "Documents", Files, progressOf), ...(documents.length > 1 ? documents.map((d, i) => field(String(d.report), d.name, FileText, (p) => stages[p.documents[i] ?? "toMake"])) : [])]
+}
+
+type TableProps = { detail: FormDetail; answers: Answers; hasDocuments: boolean; /** Not there while it is read. */ made: People | undefined; language: number; onLanguage: (language: number) => void }
+
+function AnswersTable({ detail, answers, hasDocuments, made, language, onLanguage }: TableProps) {
   const { uid } = detail.info
   const { languages } = detail.schema
+  const navigate = useNavigate()
   const scroller = useRef<HTMLDivElement>(null)
   const [shown, setShown] = useState<Shown | null>(null)
   const [state, change] = useListState(`answers-${uid}`)
   const [{ hidden }, setPrefs] = useDisplayPrefs(`answers.${uid}`, { group: "", sort: "", hidden: [] })
   const typed = state.typed.trim().toLocaleLowerCase()
+  const madeOf = useMemo(() => {
+    const byId = new Map(made?.people.map((p) => [p.id, p]))
+    const byRow = new Map(answers.rows.map((row, i) => [row, byId.get(answers.ids[i] ?? 0)]))
+    return (row: string[]) => byRow.get(row)
+  }, [made, answers])
   const columns = useMemo(() => {
     const fields = new Map(detail.schema.fields.map((f) => [f.key, f]))
-    return answers.columns.map((key, i) => {
+    const first = { id: DOCUMENTS, accessorFn: (row: string[]) => String(count(madeOf(row) ?? NO_ROW, "made")), header: "Documents", size: 170, minSize: 70, sortFn: "alphanumeric" as const }
+    const questions = answers.columns.map((key, i) => {
       const field = fields.get(key)
       return {
         id: key,
@@ -137,10 +178,14 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
         sortFn: "alphanumeric" as const,
       }
     })
-  }, [detail, answers.columns, language])
+    return hasDocuments ? [first, ...questions] : questions
+  }, [detail, answers.columns, language, hasDocuments, madeOf])
   const filters = useMemo(
-    () => answerFilters(detail.schema.fields, answers, language).map(({ field, ...f }): FilterField<string[]> => ({ ...f, icon: kindIcons[field?.kind ?? "text"] })),
-    [detail, answers, language],
+    () => [
+      ...(hasDocuments && made ? documentFilters(answers.rows, made, madeOf) : []),
+      ...answerFilters(detail.schema.fields, answers, language).map(({ field, ...f }): FilterField<string[]> => ({ ...f, icon: kindIcons[field?.kind ?? "text"] })),
+    ],
+    [detail, answers, language, hasDocuments, made, madeOf],
   )
   const data = useMemo(
     () => answers.rows.filter((row) => matchesFilters(row, filters, state.filters) && (!typed || row.some((a) => a.toLocaleLowerCase().includes(typed)))),
@@ -160,7 +205,7 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
   }, [detail, answers.columns])
   const columnVisibility = useMemo(() => Object.fromEntries(hidden.map((h) => [h, false])), [hidden])
 
-  const table = useTable({ features, columns, data, columnResizeMode: "onChange", state: { columnVisibility } })
+  const table = useTable({ features, columns, data, columnResizeMode: "onChange", initialState: { sorting: left.get(uid)?.sorting ?? [] }, state: { columnVisibility } })
 
   const rows = table.getRowModel().rows
   const headers = table.getHeaderGroups()[0]?.headers ?? []
@@ -174,10 +219,20 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
   })
   const sizing = table.state.columnSizing
   // Widths are Table's; Virtual only has to hear that they changed.
-  useMemo(() => across.measure(), [across, sizing, columnVisibility])
+  useMemo(() => across.measure(), [across, columns, sizing, columnVisibility])
 
   const { sorting } = table.state
-  useEffect(() => scroller.current?.scrollTo({ top: 0 }), [data, sorting])
+  // Another order or choice starts at the top. Files made in the meantime are no reason to jump there.
+  const order = [answers.rows, state.filters, typed, sorting]
+  const seen = useRef(order)
+  useEffect(() => {
+    const same = order.every((o, i) => o === seen.current[i])
+    seen.current = order
+    const top = same ? (left.get(uid)?.top ?? 0) : 0
+    left.set(uid, { sorting, top })
+    scroller.current?.scrollTo({ top })
+    // biome-ignore lint/correctness/useExhaustiveDependencies: these are all of them
+  }, order)
 
   const width = NUMBER + across.getTotalSize()
   const filtered = isFiltered(state.filters)
@@ -215,7 +270,7 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
           <FilterChips fields={filters} value={state.filters} onChange={(filters) => change({ filters })} />
         </div>
       )}
-      <div ref={scroller} tabIndex={0} role="grid" aria-label="Answers" aria-rowcount={rows.length + 1} {...stylex.props(styles.table)}>
+      <div ref={scroller} onScroll={(e) => left.set(uid, { sorting, top: e.currentTarget.scrollTop })} tabIndex={0} role="grid" aria-label="Answers" aria-rowcount={rows.length + 1} {...stylex.props(styles.table)}>
         <div role="row" {...stylex.props(styles.head)} style={{ width }}>
           <div {...stylex.props(styles.corner)} />
           {across.getVirtualItems().map((v) => {
@@ -227,6 +282,7 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
               <div key={header.id} role="columnheader" aria-sort={sorted === "asc" ? "ascending" : sorted ? "descending" : "none"} {...stylex.props(styles.th)} style={{ left: NUMBER + v.start, width: v.size }}>
                 <button type="button" onClick={header.column.getToggleSortingHandler()} title={String(header.column.columnDef.header)} {...stylex.props(styles.sort)}>
                   {kind && <KindIcon kind={kind} size={13} />}
+                  {header.id === DOCUMENTS && <Files size={13} aria-hidden />}
                   <span {...stylex.props(styles.cut)}>{String(header.column.columnDef.header)}</span>
                   {sorted === "asc" && <ArrowUp size={13} aria-hidden />}
                   {sorted === "desc" && <ArrowDown size={13} aria-hidden />}
@@ -244,13 +300,23 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
             const corrected = marks.corrected.get(row.original)
             const leftOut = marks.leftOut.has(row.original)
             const show = (key?: string) => id !== undefined && setShown({ id, key })
+            // One without documents has only its answers to look at.
+            const open = () => (hasDocuments && !leftOut && id !== undefined ? void navigate({ to: "/forms/$uid/$id", params: { uid, id } }) : show())
+            const documents = madeOf(row.original)
             return (
               <div key={row.id} role="row" aria-rowindex={r.index + 2} {...stylex.props(styles.tr, leftOut && styles.leftOut)} title={leftOut ? "Left out of every report" : undefined} style={{ transform: `translateY(${r.start}px)`, width }}>
-                <button type="button" aria-label={`Open submission ${r.index + 1}`} title="Read or correct this submission" onClick={() => show()} {...stylex.props(styles.number)}>
+                <button type="button" aria-label={`Open submission ${r.index + 1}`} title={hasDocuments && !leftOut ? "Open this submission and its documents" : "Read or correct this submission"} onClick={open} {...stylex.props(styles.number)}>
                   {r.index + 1}
                 </button>
                 {across.getVirtualItems().map((v) => {
                   const key = headers[v.index]?.id ?? ""
+                  if (key === DOCUMENTS) {
+                    return (
+                      <div key={v.key} role="gridcell" onClick={open} {...stylex.props(styles.td)} style={{ left: NUMBER + v.start, width: v.size }}>
+                        {made && documents && <Documents of={documents} documents={made.documents} />}
+                      </div>
+                    )
+                  }
                   const at = about.get(key)?.at ?? 0
                   const changed = corrected?.has(at)
                   return (
@@ -278,7 +344,7 @@ function AnswersTable({ detail, answers, language, onLanguage }: { detail: FormD
           </div>
         )}
       </div>
-      <SubmissionDialog uid={uid} shown={shown} language={language} onClose={() => setShown(null)} />
+      <SubmissionDialog uid={uid} shown={shown} language={language} documents={hasDocuments} onClose={() => setShown(null)} />
     </>
   )
 }

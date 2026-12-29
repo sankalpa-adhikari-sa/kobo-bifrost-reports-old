@@ -68,14 +68,14 @@ function Connection() {
       {!connection.inPasswordStore && (
         <PanelRow icon={LockOpen} tone="warn" title="Your token is kept in a file" text="This computer has no password store the app can use. Only your user account can read the file." />
       )}
-      <Dialog wide open={asking === "token"} onClose={() => setAsking(null)} title="Connect again" description="With a new token, or to another account. Another account removes the downloaded submissions, your corrections and what you wrote about people from this computer.">
+      <Dialog wide open={asking === "token"} onClose={() => setAsking(null)} title="Connect again" description="With a new token, or to another account. Another account removes the downloaded submissions, your corrections and what you wrote for documents from this computer.">
         <ConnectForm server={connection.server} onDone={() => setAsking(null)} />
       </Dialog>
       <Confirm
         open={asking === "disconnect"}
         onClose={() => setAsking(null)}
         title="Disconnect from KoboToolbox?"
-        description="The token, the downloaded submissions, your corrections and what you wrote about people are removed from this computer. Your reports and the files you created stay. To keep the rest, save a backup first."
+        description="The token, the downloaded submissions, your corrections and what you wrote for documents are removed from this computer. Your reports and the files you created stay. To keep the rest, save a backup first."
         action="Disconnect"
         pending={disconnect.isPending}
         onConfirm={() => disconnect.mutate()}

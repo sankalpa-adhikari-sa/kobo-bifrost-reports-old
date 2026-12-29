@@ -17,7 +17,7 @@ import { colors, font, space } from "@/styles/tokens.stylex"
 const filters = [{ name: "Backup", extensions: ["kobobackup"] }]
 
 function holds(b: BackupInfo): string {
-  const all = [plural(b.reports.length, "report"), b.corrections > 0 && plural(b.corrections, "correction"), b.facts > 0 && `${plural(b.facts, "text")} about people`].filter((t) => t !== false)
+  const all = [plural(b.reports.length, "report"), b.corrections > 0 && plural(b.corrections, "correction"), b.facts > 0 && `${plural(b.facts, "text")} for documents`].filter((t) => t !== false)
   return all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : (all[0] ?? "")
 }
 
@@ -58,7 +58,7 @@ export function BackupRows() {
   const shown = last.current
   return (
     <>
-      <PanelRow icon={Save} title="Save a backup" text="All your reports with their Excel and Word files, your corrections and what you wrote about people, in one file. For a new computer, or if this one breaks.">
+      <PanelRow icon={Save} title="Save a backup" text="All your reports with their Excel and Word files, your corrections and what you wrote for documents, in one file. For a new computer, or if this one breaks.">
         <Button size="sm" pending={make.isPending} onClick={() => make.mutate()}>
           Save a backup
         </Button>

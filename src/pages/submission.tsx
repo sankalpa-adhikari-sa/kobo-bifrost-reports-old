@@ -1,8 +1,8 @@
-// One person: what the office knows about them, written once, and all of their documents.
+// One submission: its answers, what only the office knows about it, written once, and all of its documents.
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
-import { Ban, ClipboardPen, FileText, FolderOpen } from "lucide-react"
+import { Ban, FileText, FolderOpen } from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { useClaude } from "@/components/claude"
@@ -10,11 +10,11 @@ import { fileKind } from "@/components/file-kind"
 import { FilesTable } from "@/components/files-table"
 import { FindingRow } from "@/components/finding-row"
 import { useMake } from "@/components/run"
-import { type Shown, SubmissionDialog } from "@/components/submission-dialog"
+import { type Shown, SubmissionAnswers, SubmissionDialog } from "@/components/submission-dialog"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/controls"
 import { Notice, Pill, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
-import { Page, Panel } from "@/components/ui/page"
+import { Page, Panel, panelStyles } from "@/components/ui/page"
 import { toast } from "@/components/ui/toast"
 import { answersChanged, api, problemOf, queries, queryClient, readAfter } from "@/lib/api"
 import type { DocumentTexts } from "@/lib/bindings/DocumentTexts"
@@ -32,12 +32,12 @@ import { DraftContext } from "./draft"
 import { ReadPapers } from "./read-papers"
 import { AskField, AskFields, type ChangeTexts, isOpen } from "./write-fields"
 
-const route = getRouteApi("/people/$uid/$id")
+const route = getRouteApi("/forms/$uid/$id")
 
-export function PersonPage() {
+export function SubmissionPage() {
   const { uid, id } = route.useParams()
   const person = useQuery(queries.person(uid, id))
-  // Stays open when it takes the person out of the reports.
+  // Stays open when it takes the submission out of the reports.
   const [shown, setShown] = useState<Shown | null>(null)
   const { error, data } = person
   const leftOut = problemOf(error).kind === "leftOut"
@@ -47,7 +47,7 @@ export function PersonPage() {
       {data && !error ? (
         <Loaded key={`${uid}-${id}`} uid={uid} id={id} person={data} onShow={setShown} />
       ) : (
-        <Page title={!error ? "…" : leftOut ? "Not in your reports" : "This person cannot be opened"}>
+        <Page title={!error ? "…" : leftOut ? "Not in your reports" : "This submission cannot be opened"}>
           {!error ? (
             <ProgressBar label="Reading the answers…" value={null} />
           ) : leftOut ? (
@@ -149,7 +149,7 @@ function Loaded({ uid, id, person, onShow }: { uid: string; id: number; person: 
   // A draft is written from what is saved.
   const forDraft = claude ? () => flush().then(() => ({ design: null, person: id })) : null
   const create = async () => {
-    // What was filled in from others is this person's from now on.
+    // What was filled in from others belongs to this one from now on.
     await flush()
     make({
       name: person.who,
@@ -170,14 +170,7 @@ function Loaded({ uid, id, person, onShow }: { uid: string; id: number; person: 
       title={person.who}
       state={all > 0 && <Pill tone={made === all ? "good" : "idle"}>{`${made} of ${plural(all, "document")} made`}</Pill>}
       description={[person.about, `sent ${moment(person.submitted)}`].filter(Boolean).join(" · ")}
-      actions={
-        <>
-          {claude && words.length > 0 && <ReadPapers person={person} texts={texts} onUse={setTexts} />}
-          <Button icon={ClipboardPen} onClick={() => onShow({ id, who: person.who })}>
-            Read or correct the answers
-          </Button>
-        </>
-      }
+      actions={claude && words.length > 0 && <ReadPapers person={person} texts={texts} onUse={setTexts} />}
     >
       {person.findings.length > 0 && (
         <Panel title="Look at this first" about="These answers may be mistakes.">
@@ -204,7 +197,7 @@ function Loaded({ uid, id, person, onShow }: { uid: string; id: number; person: 
           </Panel>
         )}
         {office.length > 0 && (
-          <Panel title="Mostly the same for everyone" about="Filled in as you wrote it the last time.">
+          <Panel title="Mostly the same for every submission" about="Filled in as you wrote it the last time.">
             <AskFields>{office.map(field)}</AskFields>
           </Panel>
         )}
@@ -226,7 +219,13 @@ function Loaded({ uid, id, person, onShow }: { uid: string; id: number; person: 
         </Panel>
       </DraftContext>
 
-      {earlier.length > 0 && <FilesTable of="person" title="Earlier files" files={earlier} />}
+      <Panel title="Answers" about="Corrections count for your reports on this computer. KoboToolbox stays as it is.">
+        <div {...stylex.props(panelStyles.body)}>
+          <SubmissionAnswers uid={uid} id={id} language={person.language} short />
+        </div>
+      </Panel>
+
+      {earlier.length > 0 && <FilesTable of="submission" title="Earlier files" files={earlier} />}
 
       <div {...stylex.props(styles.end)}>
         <p {...stylex.props(styles.quiet)}>
@@ -253,7 +252,7 @@ function Document({ document: d, file, on, onPick, texts, onChange, children }: 
       <div {...stylex.props(styles.document, styles.line)}>
         <Ban size={16} aria-hidden {...stylex.props(styles.none)} />
         <span {...stylex.props(styles.name, styles.quiet)}>{d.name}</span>
-        <span {...stylex.props(styles.quiet)}>Not for this person: the conditions of the report leave them out.</span>
+        <span {...stylex.props(styles.quiet)}>Not for this submission: the conditions of the report leave it out.</span>
       </div>
     )
   }

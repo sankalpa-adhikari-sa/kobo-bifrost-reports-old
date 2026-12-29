@@ -1,5 +1,6 @@
-//! People: every submission of a form with the documents made for it, and what the office knows
-//! about it. Documents are the reports that make a file for each submission.
+//! The submissions of a form with the documents made for each, and what the office knows about them.
+//! In here a submission is called a person, which it mostly is about; the page never says so.
+//! Documents are the reports that make a file for each submission.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -9,12 +10,13 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    Core, FileInfo, FindPhoto, Gathered, Progress, ReportInfo, RunResult, id_of, missing_photos, now, write_new,
+    Core, FileInfo, FindPhoto, Gathered, Progress, ReportInfo, RunResult, folder_of, id_of, missing_photos, now,
+    write_new,
 };
 use crate::db::{Column, Db, Fact, LEFT_OUT, ReportRow};
 use crate::docx::Template;
 use crate::error::{Error, Result};
-use crate::report::build::{Outcome, Source, build, photos_in, safe_file_name, used, written_by};
+use crate::report::build::{Outcome, Source, build, photos_in, used, written_by};
 use crate::report::check::{Finding, Names, check};
 use crate::report::model::{Design, Each, Split, WordDesign};
 use crate::report::suggest_word::{KnownBy, Whose, known_by, learn, needed, open_blanks, whose};
@@ -511,7 +513,7 @@ impl Core {
         })
     }
 
-    /// Makes documents for one person, in a folder with their name.
+    /// Makes documents for one person, each in the folder of its report.
     pub async fn make_documents(
         &self,
         uid: &str,
@@ -522,22 +524,14 @@ impl Core {
         let mut papers = self.papers(uid, &mut progress).await?;
         let _one = self.working.lock().await;
         self.stopped.store(false, std::sync::atomic::Ordering::Relaxed);
-        let (folder, papers) = tokio::task::spawn_blocking(move || {
-            let all = papers.records();
-            let at = all.iter().position(|r| id_of(r) == id).ok_or_else(gone)?;
-            let listed = papers.listed(&all);
-            let who = &listed[at].0;
-            // Two people with one name must not get each other's papers.
-            let folder = match listed.iter().filter(|(name, _)| name == who).count() {
-                1 => who.clone(),
-                _ => format!("{who} ({id})"),
-            };
+        let papers = tokio::task::spawn_blocking(move || {
+            papers.records().iter().find(|r| id_of(r) == id).ok_or_else(gone)?;
             papers.for_person(id)?;
-            Ok::<_, Error>((safe_file_name(&folder), papers))
+            Ok::<_, Error>(papers)
         })
         .await
         .map_err(Error::other)??;
-        let folder = self.output_folder()?.join("People").join(folder);
+        let output = self.output_folder()?;
         let mut out = RunResult { files: vec![], outcome: Outcome::default(), to_check: 0 };
         let wanted: Vec<(ReportRow, Gathered)> =
             papers.all.into_iter().filter(|(row, _)| reports.contains(&row.id)).collect();
@@ -556,7 +550,7 @@ impl Core {
             tell(true, n, total);
             let kept = self.kept_photos();
             let row = Arc::new(row);
-            let (made, folder) = (row.clone(), folder.clone());
+            let (made, folder) = (row.clone(), folder_of(&output, &row));
             let (paths, outcome, facts) = tokio::task::spawn_blocking(move || {
                 let find: FindPhoto = &kept;
                 let mut paths: Vec<PathBuf> = Vec::new();

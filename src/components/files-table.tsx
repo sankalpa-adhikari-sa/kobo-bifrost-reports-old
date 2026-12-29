@@ -38,7 +38,7 @@ const columns: Column<FileInfo>[] = [
 ]
 const columnsOf = {
   report: columns.filter((c) => c.id !== "report"),
-  person: columns.filter((c) => !["submissions", "how"].includes(c.id)),
+  submission: columns.filter((c) => !["submissions", "how"].includes(c.id)),
 }
 
 const views: View<FileInfo>[] = [
@@ -60,8 +60,8 @@ const fields = (files: readonly FileInfo[], ofReport: boolean): FilterField<File
   ]
 }
 
-/** Files the app made, everywhere or of one report or person. */
-export function FilesTable({ files, of, title, empty }: { files: readonly FileInfo[] | undefined; of?: "report" | "person"; title?: string; empty?: ReactNode }) {
+/** Files the app made, everywhere or of one report or submission. */
+export function FilesTable({ files, of, title, empty }: { files: readonly FileInfo[] | undefined; of?: "report" | "submission"; title?: string; empty?: ReactNode }) {
   const client = useQueryClient()
   const forget = useMutation({
     mutationFn: api.forgetFile,

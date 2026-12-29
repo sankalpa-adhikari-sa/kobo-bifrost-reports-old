@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router"
-import { CalendarClock, ClipboardList, Clock, Ellipsis, GitCompare, Grid2x2Check, ListChecks, SlidersHorizontal, Users } from "lucide-react"
+import { CalendarClock, ClipboardList, Clock, Ellipsis, Files, GitCompare, Grid2x2Check, ListChecks, SlidersHorizontal } from "lucide-react"
 
 import { BackgroundSwitch } from "@/components/background-switch"
 import { fileKind } from "@/components/file-kind"
@@ -78,9 +78,9 @@ export function ReportPage() {
       />
       <Panel>
         {ready && report.perPerson && (
-          <PanelRow icon={Users} title="One file for each person" text="See who has theirs, or make it together with their other documents.">
-            <LinkButton size="sm" to="/people" search={{ form: report.formUid }}>
-              Open people
+          <PanelRow icon={Files} title="One file for each submission" text="See which ones are made, or make one together with the other documents of that submission.">
+            <LinkButton size="sm" to="/forms/$uid" params={{ uid: report.formUid }}>
+              Open submissions
             </LinkButton>
           </PanelRow>
         )}

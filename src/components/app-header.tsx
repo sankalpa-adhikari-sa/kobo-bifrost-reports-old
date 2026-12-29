@@ -46,16 +46,16 @@ function useCrumbs(): Crumb[] {
   const { id, uid } = useParams({ strict: false })
   const reports = useQuery(queries.reports)
   const forms = useQuery(queries.forms)
-  const ofPerson = path.startsWith("/people/")
-  const person = useQuery({ ...queries.people(uid ?? ""), enabled: ofPerson && uid !== undefined }).data?.people.find((p) => p.id === id)
+  const ofForm = uid !== undefined
+  const people = useQuery({ ...queries.people(uid ?? ""), enabled: ofForm && id !== undefined })
   const page = Object.values(pages).find((p) => path === p.to || p.starts.some((s) => path.startsWith(s))) ?? pages.reports
   const crumbs: Crumb[] = [{ to: page.to, label: page.label, icon: page.icon }]
-  if (ofPerson) return [{ ...crumbs[0], label: page.label, search: { form: uid } }, { name: true, label: person?.who ?? "…" }]
   if (path === "/new") crumbs.push({ label: "New report" })
-  if (id !== undefined) crumbs.push({ to: "/reports/$id", params: { id }, name: true, label: reports.data?.find((r) => r.id === id)?.name ?? "…" })
+  if (id !== undefined && !ofForm) crumbs.push({ to: "/reports/$id", params: { id }, name: true, label: reports.data?.find((r) => r.id === id)?.name ?? "…" })
   if (path.endsWith("/design")) crumbs.push({ label: "Set up" })
   if (path.endsWith("/check")) crumbs.push({ label: "Check the answers" })
-  if (uid !== undefined) crumbs.push({ name: true, label: forms.data?.find((f) => f.uid === uid)?.name ?? "…" })
+  if (ofForm) crumbs.push({ to: "/forms/$uid", params: { uid }, name: true, label: forms.data?.find((f) => f.uid === uid)?.name ?? "…" })
+  if (ofForm && id !== undefined) crumbs.push({ name: true, label: people.data?.people.find((p) => p.id === id)?.who ?? "…" })
   return crumbs
 }
 

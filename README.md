@@ -18,12 +18,12 @@ What a report can also do:
 | Only some submissions, another order, or a part for each project | **List** |
 | Only the newest submission of each person | **List** |
 | One row for each household member, or for each entry of any repeating group | **List** |
-| One file for each person, district or project | **File** |
+| One file for each submission, district or project | **File** |
 | Answers from a second form about the same person | **File** |
 | ✓ and ✗ instead of Yes and No, another way to write dates and amounts, or land in another unit | Click the cell |
 | Photos in the Excel file | Click the cell with the photo question, then **Write: The photo** |
 | To find missing answers, submissions sent twice, and unusual numbers or dates | **Check the answers** on the report's page |
-| To correct an answer, or leave a submission out | **Correct** in that check, or click a submission in **Forms** |
+| To correct an answer, or leave a submission out | **Correct** in that check, or click an answer in **Forms** |
 | A new file every hour, day or week | The report's own page |
 | Automatic files also when the window is closed | **Settings** |
 | The same report for a colleague | **Share the setup** in the report's menu, then **Open a shared report** on their Reports page |
@@ -48,13 +48,13 @@ In the Word file, put everything that changes in square brackets, such as `[Appl
 
 A template can bring its own calculation: select the blank's content control in Word, open **Properties** on the **Developer** tab, and write it as the **Tag**, such as `=[Total cost]*50%`.
 
-### People and their documents
+### Submissions and their documents
 
-**People** lists everyone in a form, with the documents each of them has and still needs. A document is any report that makes one file for each submission, so there is nothing more to set up: a new letter shows up for everybody.
+Open a form in **Forms** to see its submissions. **Documents** shows how many each of them has and still needs, such as 2 of 3 made, and you can filter by it. A document is any report that makes one file for each submission, so there is nothing more to set up: a new letter shows up for every submission.
 
-- Open a person and write what only you know, such as the day of the agreement. Write it once, and all of their documents say the same, also when you make a letter for many people at once from its report.
-- What is mostly the same for everyone, such as who signs or the budget number, is filled in as you wrote it the last time. If the form asks for a programme or project, that is the last person in the same one.
-- **Create documents** makes the ones you tick, in the person's own folder: `People` in the folder for new files.
+- Click the number of a submission, or its documents, to open it. Write what only you know, such as the day of the agreement. Write it once, and all of its documents say the same, also when you make a letter for many submissions at once from its report.
+- What is mostly the same for every submission, such as who signs or the budget number, is filled in as you wrote it the last time. If the form asks for a programme or project, that is the last submission in the same one.
+- **Create documents** makes the ones you tick. Each goes to the folder of its report, where the files go that you make from the report itself.
 - A new letter takes over from the letters you have how a blank with the same name is filled, so you set that up only once.
 
 ### Help from Claude
@@ -66,7 +66,7 @@ Claude is an online service of Anthropic that reads and writes text. The app wor
 | Questions for the blanks or columns that are still open | **Find questions for open blanks** where you set up a report |
 | A template from a finished letter without blanks | Choose the letter for a new report, then **Find them with Claude** |
 | A first text for a passage you write yourself | **Write a draft** under the field |
-| What a scan or photo of someone's papers says | **Read from papers** on that person's page |
+| What a scan or photo of someone's papers says | **Read from papers** on the page of that submission |
 
 Claude can be wrong. You see everything it finds before it is in a file, and you can undo it. Read a draft before you sign for it.
 
@@ -83,10 +83,10 @@ Good to know:
 - The app only reads from KoboToolbox. It never changes anything there. Your corrections are kept on this computer and count for every report made here.
 - The check only points things out. Automatic files are made without asking.
 - Your token is kept in the password store of your computer. If there is none, it is in a file that only your user account can read, and Settings says so.
-- Downloaded submissions stay on your computer, except for what you send to Claude, so you can also make files without internet. **Disconnect** in Settings removes them, the photos, your corrections, what you wrote about people and the token. Save a backup first if you want to keep the corrections and texts.
+- Downloaded submissions stay on your computer, except for what you send to Claude, so you can also make files without internet. **Disconnect** in Settings removes them, the photos, your corrections, what you wrote for documents and the token. Save a backup first if you want to keep the corrections and texts.
 - Automatic files are made while the app is running. **Keep working when the window is closed** starts it with the computer and leaves it running, with an icon by the clock. If it was not running at the time, the file is made when it starts.
 - A shared report holds the setup and your Excel or Word file as it is, with anything already written in it. It holds no submissions and no token.
-- A backup holds all reports with their files, your corrections and what you wrote about people, so it can hold answers about people. It holds no token, no photos and no other submissions.
+- A backup holds all reports with their files, your corrections and what you wrote for documents, so it can hold answers about people. It holds no token, no photos and no other submissions.
 - Photos are made smaller to keep the files small, and the place where they were taken is removed from them. When a photo has not arrived in KoboToolbox yet, its file name is written instead.
 - Excel files must be `.xlsx` or `.xlsm`, and Word files `.docx`, `.docm`, `.dotx` or `.dotm`. Open an old `.xls` or `.doc` file and save it in the new format first.
 

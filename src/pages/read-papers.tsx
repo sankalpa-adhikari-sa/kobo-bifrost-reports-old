@@ -63,7 +63,7 @@ export function ReadPapers({ person, texts, onUse }: Props) {
             }
           />
         )}
-        {read.isSuccess && findings.length === 0 && <Notice>Claude found nothing in these papers that is new for the fields of this person.</Notice>}
+        {read.isSuccess && findings.length === 0 && <Notice>Claude found nothing in these papers that is new for the fields of this submission.</Notice>}
         {read.isSuccess && findings.length > 0 && (
           <form
             {...stylex.props(styles.form)}
