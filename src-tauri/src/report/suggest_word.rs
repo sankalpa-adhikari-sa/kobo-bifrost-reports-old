@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::amounts::is_amount;
+use super::amounts::{is_amount, names_in};
 use super::model::{
     Auto, CellContent, DateStyle, Digits, Each, Filter, FilterOp, Format, Part as Piece, PartDesign, Pick, Sort,
     WordDesign, WriteAs,
@@ -31,10 +31,26 @@ const HOW_MANY: &[&str] = &["संख्या", "सङ्ख्या", "numb
 const PEOPLE: &[&str] = &["मागकर्ता", "आवेदक", "निवेदक", "लाभग्राही", "applicant", "farmer", "beneficiar", "participant"];
 
 const IN_WORDS: &[&str] = &["अक्षरमा", "अक्षरेपी", "अक्षरेपि", "अक्षेरुपी", "शब्दमा", "in words", "In words", "In Words"];
-/// What is the same in all letters of a day, next to dates and the office. The rest is asked for
-/// each: one more question is better than the same name in every letter.
+/// What is the same in all letters of a day, next to the office. The rest is asked for each: one
+/// more question is better than the same name in every letter.
 const COMMON: &[&str] =
     &["कार्यक्रम", "बजेट", "शीर्षक", "प्रतिशत", "दर", "निकाय", "programme", "program", "budget", "percent", "rate"];
+/// Next to a day of its own, what a letter has for itself.
+const LETTER: &[&str] = &[
+    "पत्र संख्या",
+    "पत्र सङ्ख्या",
+    "पत्र मिति",
+    "प.सं",
+    "चलानी",
+    "च.नं",
+    "letter no",
+    "letter number",
+    "letter date",
+    "reference no",
+    "reference number",
+    "ref no",
+    "dispatch",
+];
 const PALIKA: &[&str] = &["पालिका", "स्थानीय तह", "municipality", "palika"];
 
 struct Finder<'a> {
@@ -47,12 +63,9 @@ struct Finder<'a> {
 
 /// `records`: some submissions, to prefer the questions people do answer.
 pub fn suggest_word(template: &Template, schema: &FormSchema, records: &[Record]) -> WordDesign {
-    let share =
-        |f: &Field| records.iter().filter(|r| r.get(&f.key).is_some()).count() as f64 / records.len().max(1) as f64;
-    let answered = schema.fields.iter().map(|f| (f.key.as_str(), if records.is_empty() { 1.0 } else { share(f) }));
     let there = |words| template.blanks.iter().any(|b| b.part.is_none() && any(&b.name, words));
     let period = there(START) && there(END);
-    let finder = Finder { schema, nepali: template.is_nepali(), period, answered: answered.collect() };
+    let finder = Finder { schema, nepali: template.is_nepali(), period, answered: answered(schema, records) };
     let mut out = WordDesign::default();
     for part in &template.parts {
         let each = finder.each(part, template);
@@ -98,15 +111,182 @@ pub fn suggest_word(template: &Template, schema: &FormSchema, records: &[Record]
         out.filters.extend(field.map(|f| Filter { key: f.key.clone(), op: FilterOp::Is, value: String::new() }));
     }
     if one_person(template, &out).is_some() {
-        let open = template.blanks.iter().filter(|b| b.part.is_none() && !b.picture && !out.blanks.contains_key(&b.id));
-        let common = |b: &Blank| [OFFICE, DATE, YEAR, MONTH, COMMON].iter().any(|words| any(&b.name, words));
-        for blank in open.filter(|b| !common(b)) {
-            if !out.per_file.contains(&blank.id) {
-                out.per_file.push(blank.id.clone());
-            }
+        // The day of the letters is the same for all that are made together.
+        let own = |b: &&Blank| match whose(&b.name) {
+            Whose::Person => true,
+            Whose::Letter => !is_day(&b.name),
+            Whose::Office => false,
+        };
+        out.per_file = open_blanks(template, &out).into_iter().filter(own).map(|b| b.id.clone()).collect();
+    }
+    out
+}
+
+/// The blanks a question of the form could still fill, each once: not the ones in parts people
+/// write themselves, and not whole passages.
+pub fn unfilled<'a>(template: &'a Template, design: &WordDesign) -> Vec<&'a Blank> {
+    let filled = |b: &Blank| design.blanks.get(&b.id).is_some_and(|c| !c.parts.is_empty());
+    let about_answers = |b: &Blank| {
+        let each = b.part.as_ref().map(|id| design.parts.get(id).map_or(&Each::Written, |p| &p.each));
+        !matches!(each, Some(Each::Written | Each::AsIs))
+    };
+    let mut out: Vec<&Blank> = Vec::new();
+    for blank in template.blanks.iter().filter(|b| !b.picture && !b.long && !filled(b) && about_answers(b)) {
+        if !out.iter().any(|b| b.id == blank.id) {
+            out.push(blank);
         }
     }
     out
+}
+
+/// A blank with the answers to a question someone chose for it, written as the template writes.
+/// None when the question has no answer where the blank is.
+pub fn fill_with(template: &Template, design: &WordDesign, blank: &Blank, field: &Field) -> Option<CellContent> {
+    let each = blank.part.as_ref().and_then(|id| design.parts.get(id)).map(|p| &p.each);
+    let here = match (&field.repeat, each) {
+        (None, _) => true,
+        (Some(repeat), Some(Each::Entry { repeat: here })) => repeat == here,
+        _ => false,
+    };
+    if !here || matches!(field.kind, FieldKind::Photo | FieldKind::Media) {
+        return None;
+    }
+    let nepali = template.is_nepali();
+    let digits = if nepali { Digits::Nepali } else { Digits::AsIs };
+    let one = match each {
+        Some(Each::Submission | Each::Entry { .. }) => true,
+        // Its own name is one answer, not a list.
+        Some(Each::Value { key }) => *key == field.key,
+        _ => false,
+    };
+    let is_date = matches!(field.kind, FieldKind::Date | FieldKind::DateTime);
+    let date = if nepali { DateStyle::BsFull } else { DateStyle::DayFirst };
+    let money = field.kind == FieldKind::Number && is_amount(&blank.name);
+    let plain = Format {
+        digits,
+        date: if is_date { date } else { DateStyle::default() },
+        write_as: if money { WriteAs::Money } else { WriteAs::Auto },
+        ..Default::default()
+    };
+    let format = match (one, is_date) {
+        (true, _) => plain,
+        (false, true) => Format { pick: Pick::Largest, ..plain },
+        (false, false) => Format { pick: Pick::All, last_separator: Some(and(nepali).into()), ..plain },
+    };
+    Some(single(&field.key, format))
+}
+
+/// Between the last two of several answers.
+fn and(nepali: bool) -> &'static str {
+    if nepali { " तथा " } else { " and " }
+}
+
+/// Whose the text of a blank in a letter is, going by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// Of the one the letter is about, in every letter: what was agreed on, and when.
+    Person,
+    /// Of this one letter: its number, and "Date" with nothing else.
+    Letter,
+    /// Of the office or the programme: mostly the same as in the letter before.
+    Office,
+}
+
+pub fn whose(name: &str) -> Whose {
+    if any(name, LETTER) {
+        return Whose::Letter;
+    }
+    if is_day(name) {
+        let bare = DATE.iter().fold(name.to_lowercase(), |t, w| t.replace(w, " "));
+        return if simplified(&bare).is_empty() { Whose::Letter } else { Whose::Person };
+    }
+    match [OFFICE, YEAR, MONTH, COMMON].iter().any(|words| any(name, words)) {
+        true => Whose::Office,
+        false => Whose::Person,
+    }
+}
+
+pub fn is_day(name: &str) -> bool {
+    any(name, DATE)
+}
+
+/// Blanks of a letter itself, each once, that nothing is set up for.
+pub fn open_blanks<'a>(template: &'a Template, design: &WordDesign) -> Vec<&'a Blank> {
+    let filled = |b: &Blank| design.blanks.get(&b.id).is_some_and(|c| !c.parts.is_empty());
+    let mut out: Vec<&Blank> = Vec::new();
+    for blank in template.blanks.iter().filter(|b| b.part.is_none() && !b.picture && !filled(b)) {
+        if !out.iter().any(|b| b.id == blank.id) {
+            out.push(blank);
+        }
+    }
+    out
+}
+
+/// What its sums need and no blank of it is for.
+pub fn needed(template: &Template, design: &WordDesign) -> Vec<String> {
+    let pieces = design.blanks.values().chain(design.helpers.values()).flat_map(|c| &c.parts);
+    let formulas = pieces.filter_map(|p| if let Piece::Sum { formula, .. } = p { Some(formula) } else { None });
+    let mut names: Vec<String> = formulas.flat_map(|f| names_in(f)).collect();
+    names.retain(|n| !design.helpers.contains_key(n) && !template.blanks.iter().any(|b| b.name == *n || b.id == *n));
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// Takes over from the other letters to the same people how their blanks are filled: the same name
+/// is the same thing. `open`: only for the blanks nothing is set up for.
+pub fn learn(template: &Template, design: &mut WordDesign, others: &[&WordDesign], open: bool) {
+    let blanks: Vec<&Blank> = match open {
+        true => open_blanks(template, design),
+        false => template.blanks.iter().filter(|b| b.part.is_none() && !b.picture).collect(),
+    };
+    // What its own tag says counts more.
+    for blank in blanks.into_iter().filter(|b| b.sum.is_none() && whose(&b.name) != Whose::Letter) {
+        let known = others.iter().find_map(|o| Some((*o, o.blanks.get(&blank.id).filter(|c| !c.parts.is_empty())?)));
+        let Some((other, content)) = known else { continue };
+        design.blanks.insert(blank.id.clone(), content.clone());
+        design.per_file.retain(|p| *p != blank.id);
+        bring(template, design, other, content);
+    }
+}
+
+/// Everything the sums of a letter need goes along with them.
+fn bring(template: &Template, design: &mut WordDesign, other: &WordDesign, content: &CellContent) {
+    for piece in &content.parts {
+        let Piece::Sum { formula, .. } = piece else { continue };
+        for name in names_in(formula) {
+            if template.blanks.iter().any(|b| b.id == name) || design.helpers.contains_key(&name) {
+                continue;
+            }
+            let from = other.blanks.get(&name).or_else(|| other.helpers.get(&name)).filter(|c| !c.parts.is_empty());
+            if let Some(content) = from {
+                design.helpers.insert(name, content.clone());
+                bring(template, design, other, content);
+            } else if other.per_file.contains(&name) && !design.per_file.contains(&name) {
+                design.per_file.push(name);
+            }
+        }
+    }
+}
+
+/// The questions people are known by.
+pub struct KnownBy<'a> {
+    pub person: Option<&'a Field>,
+    pub firm: Option<&'a Field>,
+    pub place: Option<&'a Field>,
+    pub programme: Option<&'a Field>,
+}
+
+pub fn known_by<'a>(schema: &'a FormSchema, records: &[Record]) -> KnownBy<'a> {
+    let finder = Finder { schema, nepali: false, period: false, answered: answered(schema, records) };
+    KnownBy { person: finder.person(), firm: finder.firm(), place: finder.palika(), programme: finder.program() }
+}
+
+/// How many of the submissions have an answer to each question.
+fn answered<'a>(schema: &'a FormSchema, records: &[Record]) -> HashMap<&'a str, f64> {
+    let share =
+        |f: &Field| records.iter().filter(|r| r.get(&f.key).is_some()).count() as f64 / records.len().max(1) as f64;
+    schema.fields.iter().map(|f| (f.key.as_str(), if records.is_empty() { 1.0 } else { share(f) })).collect()
 }
 
 /// Whom a letter is to, if it is one: a template that names somebody and lists nobody.
@@ -257,8 +437,8 @@ impl<'a> Finder<'a> {
             Some(CellContent { parts: vec![Piece::Auto { what, format: Format { digits, ..Default::default() } }] })
         };
         // Several answers: every different one, "A, B and C".
-        let and = if self.nepali { " तथा " } else { " and " };
-        let all = Format { digits, pick: Pick::All, last_separator: Some(and.into()), ..Default::default() };
+        let and = and(self.nepali).to_owned();
+        let all = Format { digits, pick: Pick::All, last_separator: Some(and), ..Default::default() };
         let plain = Format { digits, ..Default::default() };
         let usual = || if one { plain.clone() } else { all.clone() };
         let day = |style, pick| {

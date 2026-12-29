@@ -19,7 +19,7 @@ import { moment } from "@/lib/format"
 import { labelIn } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
-export type Shown = { id: number; /** The question to start at. */ key?: string; /** Start with changing it. */ edit?: boolean }
+export type Shown = { id: number; /** The question to start at. */ key?: string; /** Start with changing it. */ edit?: boolean; /** What this person is called where it was opened. */ who?: string }
 
 const FIXED: readonly Field["kind"][] = ["photo", "media", "location"]
 
@@ -42,7 +42,7 @@ export function SubmissionDialog({ uid, shown, language, onClose }: { uid: strin
       wide
       open={!!shown}
       onClose={onClose}
-      title={data?.who ?? "…"}
+      title={last.current?.who ?? data?.who ?? "…"}
       description={data && `Sent ${moment(data.submitted)}. Corrections count for your reports on this computer. KoboToolbox stays as it is.`}
     >
       {error && <ProblemNotice error={error} />}

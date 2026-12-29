@@ -178,7 +178,7 @@ export function SumOptions({ formula, names, onFormula, format, onChange }: { fo
   }
   return (
     <div {...stylex.props(styles.options)}>
-      <Field label="Calculate" error={unknown === undefined ? null : `There is no blank called “${unknown}” that can be used here.`} help="With + − × ÷ and %, such as [Total] * 50%.">
+      <Field label="Calculate" help={unknown === undefined ? "With + − × ÷ and %, such as [Total] * 50%." : `No blank is called “${unknown}”, so the app asks you for it when it makes the file.`}>
         <Input ref={input} value={formula} placeholder="[Total] * 50%" onValueChange={onFormula} />
       </Field>
       <Menu

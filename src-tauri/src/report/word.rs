@@ -14,6 +14,7 @@ use ts_rs::TS;
 use super::amounts::{calculate, is_amount, money, read_number};
 use super::build::{Context, Scope, Source, entries_of};
 use super::check::Names;
+use super::facts::{Facts, facts};
 use super::model::{Auto, CellContent, Digits, Each, Format, Part as Piece, PartDesign, Split, WordDesign, WriteAs};
 use super::values::{Record, Written, as_amount, parse_date, rounded};
 use crate::docx::{Answers, Blank, Copies, Part, Place, Template, Value, fill};
@@ -157,6 +158,44 @@ pub fn asks(source: &Source, design: &WordDesign) -> Result<(Vec<Ask>, Vec<AskFi
     Ok((out, files))
 }
 
+/// What a blank somebody writes into is about.
+pub struct Behind {
+    pub ask: Ask,
+    pub facts: Facts,
+    /// What the template says, with its blanks in brackets.
+    pub document: String,
+    /// Other long texts of the same file that are written already: their names and what they say.
+    pub others: Vec<(String, String)>,
+}
+
+/// None when nobody is asked for this path any more.
+pub fn behind(source: &Source, design: &WordDesign, path: &str) -> Result<Option<Behind>> {
+    let template = Template::open(source.template)?;
+    let ctx = Context::new(source);
+    let records = ctx.records();
+    let wanted = ctx.wanted(&records);
+    let files = ctx.files(wanted.clone());
+    let own = |f: &&Vec<&Record>| ctx.file_path(f).is_some_and(|p| path.starts_with(&p));
+    let mine: Vec<&Vec<&Record>> = files.iter().find(own).map_or_else(|| files.iter().take(50).collect(), |f| vec![f]);
+    for file in &mine {
+        let mut writer = Writer::new(&ctx, &template, design, file);
+        writer.behind = Some((path.to_owned(), None));
+        let whole = writer.whole(file);
+        fill(&template, &mut writer, &whole)?;
+        let Some((_, Some(about))) = writer.behind.take() else { continue };
+        let long = writer.asks.iter().filter(|a| a.long && a.path != path);
+        let others = long.filter_map(|a| Some((a.name.clone(), writer.said(&a.path)?.to_owned()))).collect();
+        let Some(ask) = writer.asks.iter().find(|a| a.path == path).cloned() else { continue };
+        // Outside of any part, and the same in all files: about everybody.
+        let all = about.around.is_none() && mine.len() > 1;
+        let everybody: Vec<Record> = if all { wanted.iter().map(|r| (*r).clone()).collect() } else { vec![] };
+        let records = if all { &everybody } else { about.records.as_ref() };
+        let facts = facts(&ctx, records, template.is_nepali());
+        return Ok(Some(Behind { ask, facts, document: template.words(), others }));
+    }
+    Ok(None)
+}
+
 fn files_of(ctx: &Context, parts: &[Vec<&Record>], names: &Names) -> Vec<AskFile> {
     let file = |records: &Vec<&Record>| {
         let first = records.first()?;
@@ -229,6 +268,10 @@ struct Writer<'a> {
     open: bool,
     /// Blanks being worked out.
     busy: RefCell<Vec<String>>,
+    /// What sums need although the template has no blank for it.
+    needed: RefCell<Vec<String>>,
+    /// A path someone wants to know more about, and what it is about once it is found.
+    behind: Option<(String, Option<About>)>,
 }
 
 static TABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:तालिका|table)\s*([0-9०-९.]*[0-9०-९])").unwrap());
@@ -253,6 +296,8 @@ impl<'a> Writer<'a> {
             missing: 0,
             open: false,
             busy: RefCell::default(),
+            needed: RefCell::default(),
+            behind: None,
         }
     }
 
@@ -278,6 +323,10 @@ impl<'a> Writer<'a> {
             return format!("{}{name}", self.file);
         }
         format!("{}{name}", about.path)
+    }
+
+    fn said(&self, path: &str) -> Option<&'a str> {
+        self.design.said(path, &self.file)
     }
 
     fn piece(&self, piece: &Piece, about: &About) -> (Written, Digits) {
@@ -322,28 +371,64 @@ impl<'a> Writer<'a> {
     }
 
     fn sum(&self, formula: &str, format: &Format, about: &About) -> Option<f64> {
+        // All names are looked at, also after one without a number: each of them may have to be asked.
+        let mut whole = true;
         let n = calculate(formula, &mut |name| {
-            let mut here = Some(Rc::new(about.clone()));
-            while let Some(a) = here {
-                let id = format!("{}{name}", a.within);
-                if let Some(content) = self.design.blanks.get(&id).filter(|c| !c.parts.is_empty()) {
-                    // A blank that needs itself would never end.
-                    if self.busy.borrow().contains(&id) {
-                        return None;
-                    }
-                    self.busy.borrow_mut().push(id);
-                    let n = self.number(content, &a);
-                    self.busy.borrow_mut().pop();
-                    return n;
-                }
-                if self.template.blanks.iter().any(|b| b.id == id) {
-                    return self.design.written.get(&self.path(&id, &a)).and_then(|t| read_number(t));
-                }
-                here = a.around.clone();
-            }
-            None
+            let n = self.number_of(name, about);
+            whole &= n.is_some();
+            Some(n.unwrap_or(1.0))
         })?;
-        Some(rounded(n, format.decimals.unwrap_or(2)))
+        whole.then(|| rounded(n, format.decimals.unwrap_or(2)))
+    }
+
+    /// The number of the nearest blank with this name.
+    fn number_of(&self, name: &str, about: &About) -> Option<f64> {
+        let mut here = Some(Rc::new(about.clone()));
+        while let Some(a) = here {
+            let id = format!("{}{name}", a.within);
+            if let Some(content) = self.design.blanks.get(&id).filter(|c| !c.parts.is_empty()) {
+                // A blank that needs itself would never end.
+                if self.busy.borrow().contains(&id) {
+                    return None;
+                }
+                self.busy.borrow_mut().push(id);
+                let n = self.number(content, &a);
+                self.busy.borrow_mut().pop();
+                return n;
+            }
+            if self.template.blanks.iter().any(|b| b.id == id) {
+                return self.said(&self.path(&id, &a)).and_then(read_number);
+            }
+            if a.around.is_none() {
+                return self.number_elsewhere(name, &a);
+            }
+            here = a.around.clone();
+        }
+        None
+    }
+
+    /// What a sum needs that no blank here is for: as another letter works it out, else it is asked.
+    fn number_elsewhere(&self, name: &str, whole: &About) -> Option<f64> {
+        if let Some(content) = self.design.helpers.get(name) {
+            if self.busy.borrow().iter().any(|b| b == name) {
+                return None;
+            }
+            self.busy.borrow_mut().push(name.into());
+            let n = self.number(content, whole);
+            self.busy.borrow_mut().pop();
+            return n;
+        }
+        if !self.needed.borrow().iter().any(|n| n == name) {
+            self.needed.borrow_mut().push(name.into());
+        }
+        self.said(&self.path(name, whole)).and_then(read_number)
+    }
+
+    fn ask_needed(&mut self, whole: &About) {
+        for name in self.needed.take() {
+            let path = self.path(&name, whole);
+            self.ask(Ask { path, id: name.clone(), name, outside: true, ..Default::default() });
+        }
     }
 
     /// What a blank gets as a number, also when it is written in words.
@@ -493,6 +578,13 @@ impl Answers for Writer<'_> {
         }
         if let Some(content) = content {
             let text = self.text(content, about);
+            if !self.needed.borrow().is_empty() {
+                let mut whole = about.clone();
+                while let Some(around) = whole.around.take() {
+                    whole = (*around).clone();
+                }
+                self.ask_needed(&whole);
+            }
             // An amount that cannot be worked out yet must not go missing unseen.
             if text.is_empty() && content.parts.iter().any(|p| matches!(p, Piece::Sum { .. })) {
                 self.open = true;
@@ -501,6 +593,9 @@ impl Answers for Writer<'_> {
             return Value::Text(text);
         }
         let path = self.path(&blank.id, about);
+        if let Some((_, found @ None)) = self.behind.as_mut().filter(|(wanted, _)| *wanted == path) {
+            *found = Some(about.clone());
+        }
         if !about.by_hand {
             self.ask(Ask {
                 path: path.clone(),
@@ -517,11 +612,11 @@ impl Answers for Writer<'_> {
                 outside: about.around.is_none(),
                 ..Default::default()
             });
-            if place.line && self.design.without.contains(&path) {
+            if place.line && self.design.is_left_out(&path, &self.file) {
                 return Value::Gone;
             }
         }
-        match self.design.written.get(&path).map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        match self.said(&path) {
             Some(text) => Value::Text(self.typed(blank, &text.replace("\r\n", "\n"))),
             None => {
                 self.open = true;

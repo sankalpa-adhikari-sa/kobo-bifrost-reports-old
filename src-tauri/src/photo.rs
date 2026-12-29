@@ -24,13 +24,25 @@ const LONGEST: u32 = 1280;
 /// Makes a downloaded photo ready to keep. Written anew it also loses what phones hide in it,
 /// such as the place it was taken. None when it is not a picture.
 pub fn prepare(bytes: &[u8]) -> Option<Vec<u8>> {
+    ready(bytes, LONGEST)
+}
+
+fn ready(bytes: &[u8], longest: u32) -> Option<Vec<u8>> {
     let mut decoder = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
     let turned = decoder.orientation().ok();
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     if let Some(turned) = turned {
         picture.apply_orientation(turned);
     }
-    write(shrink(picture, LONGEST))
+    write(shrink(picture, longest))
+}
+
+/// The longest side a scan or a photo of a paper is read at. Larger ones are made smaller anyway.
+const LONGEST_TO_READ: u32 = 2576;
+
+/// The same for a paper someone wants read: large enough for small handwriting.
+pub fn for_reading(bytes: &[u8]) -> Option<Vec<u8>> {
+    ready(bytes, LONGEST_TO_READ)
 }
 
 /// A kept photo with its size, made smaller when it is much larger than `longest`.

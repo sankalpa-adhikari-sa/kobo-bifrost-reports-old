@@ -3,10 +3,11 @@ import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
 import type { LucideIcon } from "lucide-react"
-import { CalendarX2, Check, CircleDashed, CircleCheckBig, Copy, GitCompare, Hash, PencilLine, RefreshCw } from "lucide-react"
+import { CalendarX2, Check, CircleDashed, CircleCheckBig, Copy, GitCompare, Hash, RefreshCw } from "lucide-react"
 import { useState } from "react"
 
 import { fileKind } from "@/components/file-kind"
+import { FindingRow } from "@/components/finding-row"
 import { doing, share, useRun } from "@/components/run"
 import { type Shown, SubmissionDialog } from "@/components/submission-dialog"
 import { Button } from "@/components/ui/button"
@@ -18,11 +19,11 @@ import type { Finding } from "@/lib/bindings/Finding"
 import type { FindingKind } from "@/lib/bindings/FindingKind"
 import type { Progress } from "@/lib/bindings/Progress"
 import { plural } from "@/lib/format"
-import { colors, font, space } from "@/styles/tokens.stylex"
+import { colors, space } from "@/styles/tokens.stylex"
 
 const route = getRouteApi("/reports/$id/check")
 
-const kinds: Record<FindingKind, { title: string; icon: LucideIcon }> = {
+export const kinds: Record<FindingKind, { title: string; icon: LucideIcon }> = {
   changed: { title: "Changed in KoboToolbox after you corrected it", icon: GitCompare },
   duplicate: { title: "Maybe sent twice", icon: Copy },
   missing: { title: "Answers that are missing", icon: CircleDashed },
@@ -141,38 +142,15 @@ function Group({ kind, findings, busy, onShow, onFine, onLeaveOut }: GroupProps)
     >
       <ul>
         {findings.slice(0, all ? undefined : FIRST).map((f) => (
-          <li key={f.mark} {...stylex.props(styles.row)}>
-            <div {...stylex.props(styles.texts)}>
-              <span {...stylex.props(styles.who)}>{f.who}</span>
-              <span {...stylex.props(styles.about)}>
-                {f.label && (
-                  <>
-                    {f.label}
-                    {f.answer && (
-                      <>
-                        : <b {...stylex.props(styles.answer)}>{f.answer}</b>
-                      </>
-                    )}
-                    {" · "}
-                  </>
-                )}
-                {f.why}
-              </span>
-            </div>
-            <div {...stylex.props(styles.buttons)}>
-              <Button size="sm" icon={f.correctable ? PencilLine : undefined} aria-label={f.correctable ? `Correct “${f.label}” of ${f.who}` : `Look at ${f.label || title} of ${f.who}`} onClick={() => onShow(f)}>
-                {f.correctable ? "Correct" : "Look at it"}
-              </Button>
-              {kind === "duplicate" && (
-                <Button size="sm" aria-label={`Leave out ${f.who}`} onClick={() => onLeaveOut(f)}>
-                  Leave out
-                </Button>
-              )}
-              <Button size="sm" variant="ghost" icon={Check} disabled={busy} aria-label={`It is fine: ${f.label || title} of ${f.who}`} onClick={() => onFine([f.mark])}>
-                It is fine
-              </Button>
-            </div>
-          </li>
+          <FindingRow
+            key={f.mark}
+            finding={f}
+            title={title}
+            busy={busy}
+            onShow={() => onShow(f)}
+            onFine={() => onFine([f.mark])}
+            onLeaveOut={kind === "duplicate" ? () => onLeaveOut(f) : undefined}
+          />
         ))}
       </ul>
       {!all && findings.length > FIRST && (
@@ -188,22 +166,5 @@ function Group({ kind, findings, busy, onShow, onFine, onLeaveOut }: GroupProps)
 
 const styles = stylex.create({
   title: { display: "inline-flex", alignItems: "center", gap: space[2] },
-  row: {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    columnGap: space[4],
-    rowGap: space[2],
-    paddingBlock: space[2.5],
-    paddingInline: space[4],
-    borderTopWidth: { default: 1, ":first-child": 0 },
-    borderTopStyle: "solid",
-    borderTopColor: colors.border,
-  },
-  texts: { display: "flex", flexDirection: "column", flexGrow: 1, flexBasis: 320, minWidth: 0 },
-  who: { fontSize: font.sm, fontWeight: 500, overflowWrap: "anywhere" },
-  about: { fontSize: font.ui, lineHeight: 1.5, color: colors.mutedForeground, overflowWrap: "anywhere" },
-  answer: { fontWeight: 600, color: colors.foreground },
-  buttons: { display: "flex", alignItems: "center", gap: space[1.5] },
   more: { display: "flex", justifyContent: "center", padding: space[2.5], borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border },
 })

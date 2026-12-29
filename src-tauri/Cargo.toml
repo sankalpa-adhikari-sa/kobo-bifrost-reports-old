@@ -3,7 +3,7 @@ name = "kobo-excel-builder"
 version = "0.1.0"
 description = "Turn KoboToolbox submissions into your own Excel templates"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.94.1"
 publish = false
 
 [lib]
@@ -41,6 +41,8 @@ url = "2"
 log = "0.4"
 ts-rs = { version = "12", features = ["serde-compat", "no-serde-warnings"] }
 unicode-normalization = "0.1"
+anthropic = { version = "0.5", default-features = false, features = ["log", "rustls", "schemars"] }
+schemars = "1.2.3"
 
 # The token goes to the operating system's own password store.
 [target.'cfg(target_os = "macos")'.dependencies]

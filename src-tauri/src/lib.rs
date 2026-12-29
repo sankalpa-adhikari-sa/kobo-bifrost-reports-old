@@ -1,3 +1,4 @@
+pub mod ai;
 mod background;
 pub mod backup;
 pub mod bs_date;
@@ -51,11 +52,18 @@ pub fn run() {
             let data = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&data)?;
             let documents = app.path().document_dir().or_else(|_| app.path().home_dir())?;
-            let core = Arc::new(Core::new(
+            let core = Core::new(
                 db::Db::open(&data.join("data.db"))?,
                 secrets::Secrets::new(&data),
                 documents.join("Kobo Excel Builder"),
-            ));
+            );
+            // To try the app without Anthropic. A finished app always asks the real one.
+            #[cfg(debug_assertions)]
+            let core = match std::env::var("KOBO_CLAUDE_SERVER") {
+                Ok(server) => core.with_claude_at(server),
+                Err(_) => core,
+            };
+            let core = Arc::new(core);
             app.manage(core.clone());
             let background = core.background();
             if background {
@@ -82,6 +90,14 @@ pub fn run() {
             commands::connect,
             commands::disconnect,
             commands::open_token_page,
+            commands::set_key,
+            commands::forget_key,
+            commands::open_key_page,
+            commands::propose,
+            commands::find_blanks,
+            commands::put_blanks,
+            commands::draft,
+            commands::read_papers,
             commands::set_output_folder,
             commands::set_background,
             commands::open_output_folder,
@@ -103,6 +119,10 @@ pub fn run() {
             commands::delete_report,
             commands::get_asks,
             commands::get_photo,
+            commands::get_people,
+            commands::get_person,
+            commands::save_person,
+            commands::make_documents,
             commands::check_report,
             commands::accept_findings,
             commands::get_submission,

@@ -184,14 +184,21 @@ export function Switch({ label, help, bare, checked: on, onChange }: { label: st
   )
 }
 
-export function Checkbox({ label, checked: on, onChange }: { label: ReactNode; checked: boolean; onChange: (on: boolean) => void }) {
+type CheckboxProps = { checked: boolean; onChange: (on: boolean) => void } & ({ label: ReactNode; bare?: false } | { label: string; bare: true })
+
+/** With `bare`, only the box: its place says what it is for. */
+export function Checkbox({ label, bare, checked: on, onChange }: CheckboxProps) {
+  const box = (
+    <CheckboxPrimitive.Root aria-label={bare ? label : undefined} checked={on} onCheckedChange={(v) => onChange(v)} {...stylex.props(styles.checkbox)}>
+      <CheckboxPrimitive.Indicator>
+        <Check size={12} strokeWidth={3} />
+      </CheckboxPrimitive.Indicator>
+    </CheckboxPrimitive.Root>
+  )
+  if (bare) return box
   return (
     <label {...stylex.props(styles.row, styles.checkRow)}>
-      <CheckboxPrimitive.Root checked={on} onCheckedChange={(v) => onChange(v)} {...stylex.props(styles.checkbox)}>
-        <CheckboxPrimitive.Indicator>
-          <Check size={12} strokeWidth={3} />
-        </CheckboxPrimitive.Indicator>
-      </CheckboxPrimitive.Root>
+      {box}
       <span>{label}</span>
     </label>
   )

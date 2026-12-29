@@ -47,15 +47,45 @@ In the Word file, put everything that changes in square brackets, such as `[Appl
 
 A template can bring its own calculation: select the blank's content control in Word, open **Properties** on the **Developer** tab, and write it as the **Tag**, such as `=[Total cost]*50%`.
 
+### People and their documents
+
+**People** lists everyone in a form, with the documents each of them has and still needs. A document is any report that makes one file for each submission, so there is nothing more to set up: a new letter shows up for everybody.
+
+- Open a person and write what only you know, such as the day of the agreement. Write it once, and all of their documents say the same, also when you make a letter for many people at once from its report.
+- What belongs to the office or the programme, such as the budget number, is filled in as you wrote it for the last person in the same programme.
+- **Create documents** makes the ones you tick, in the person's own folder: `People` in the folder for new files.
+- A new letter takes over from the letters you have how a blank with the same name is filled, so you set that up only once.
+
+### Help from Claude
+
+Claude is an online service of Anthropic that reads and writes text. The app works without it, and it is off until you turn it on in **Settings** with a key of your own. Anthropic bills your account there for what you use.
+
+| You want | Where |
+| --- | --- |
+| Questions for the blanks or columns that are still open | **Find questions for open blanks** where you set up a report |
+| A template from a finished letter without blanks | Choose the letter for a new report, then **Find them with Claude** |
+| A first text for a passage you write yourself | **Write a draft** under the field |
+| What a scan or photo of someone's papers says | **Read from papers** on that person's page |
+
+Claude can be wrong. You see everything it finds before it is in a file, and you can undo it. Read a draft before you sign for it.
+
+Nothing is sent until you click one of these buttons. Then it is what the help needs:
+
+- For questions, the words of your file and the questions of the form, but no answers. For a template, all of the text in that letter.
+- For a draft, the answers it is about, with names, and what is already written in the file. Answers about phone, ID and account numbers, photos and places on the map are left out.
+- For papers, the pages you choose, as they are.
+
+Anthropic keeps this for up to 30 days, and by default does not train its models with it. Make sure that your office may send people's details to such a service.
+
 Good to know:
 
 - The app only reads from KoboToolbox. It never changes anything there. Your corrections are kept on this computer and count for every report made here.
 - The check only points things out. Automatic files are made without asking.
 - Your token is kept in the password store of your computer. If there is none, it is in a file that only your user account can read, and Settings says so.
-- Downloaded submissions stay on your computer, so you can also make files without internet. **Disconnect** in Settings removes them, the photos, your corrections and the token. Save a backup first if you want to keep the corrections.
+- Downloaded submissions stay on your computer, except for what you send to Claude, so you can also make files without internet. **Disconnect** in Settings removes them, the photos, your corrections, what you wrote about people and the token. Save a backup first if you want to keep the corrections and texts.
 - Automatic files are made while the app is running. **Keep working when the window is closed** starts it with the computer and leaves it running, with an icon by the clock. If it was not running at the time, the file is made when it starts.
 - A shared report holds the setup and your Excel or Word file as it is, with anything already written in it. It holds no submissions and no token.
-- A backup holds all reports with their files, and your corrections, so it can hold answers about people. It holds no token, no photos and no other submissions.
+- A backup holds all reports with their files, your corrections and what you wrote about people, so it can hold answers about people. It holds no token, no photos and no other submissions.
 - Photos are made smaller to keep the files small, and the place where they were taken is removed from them. When a photo has not arrived in KoboToolbox yet, its file name is written instead.
 - Excel files must be `.xlsx` or `.xlsm`, and Word files `.docx`, `.docm`, `.dotx` or `.dotm`. Open an old `.xls` or `.doc` file and save it in the new format first.
 
@@ -73,14 +103,17 @@ cd src-tauri && cargo test
 
 `cargo test` also writes the TypeScript types in `src/lib/bindings`. Run it after you change a type that the page uses.
 
+To work on the help from Claude without a key, set `KOBO_CLAUDE_SERVER` to the address of a stand-in. Only development builds look at it; `src-tauri/tests/claude.rs` shows what it has to answer.
+
 | Folder | What is in it |
 | --- | --- |
 | `src/pages`, `src/components` | The page: React, TanStack Router, Query, Table and Virtual, Base UI, StyleX, Pragmatic drag and drop |
 | `src/lib/design.ts` | What dropping, moving and grouping do to a report's design |
 | `src-tauri/src/kobo` | KoboToolbox: requests, forms and answers. All of them go through Rust, because KoboToolbox does not accept requests from a web page |
 | `src-tauri/src/report` | From submissions and a design to values, and recognising columns |
-| `src-tauri/src/docx` | Finding the blanks and repeated parts of Word files, and filling them |
+| `src-tauri/src/docx` | Finding the blanks and repeated parts of Word files, filling them, and making a template of a finished letter |
 | `src-tauri/src/xlsx` | Reading and filling Excel files. Everything the app does not touch is kept as it was |
+| `src-tauri/src/ai.rs` | What Claude is asked, and its answers. `core/help.rs` says what is sent, `report/facts.rs` which answers belong to a draft |
 | `src-tauri/src/core.rs` | What the app can do; `commands.rs` offers it to the page |
 
 Formulas are moved and calculated with [Formualizer](https://www.formualizer.dev/).

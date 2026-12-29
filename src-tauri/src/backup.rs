@@ -1,6 +1,6 @@
 //! Everything a person set up, in one file, for another computer or a bad day: a zip with the
-//! reports, their Excel and Word templates and the corrected answers. No token and no submissions, but
-//! corrections are answers, so the file is for its owner only.
+//! reports, their Excel and Word templates, the corrected answers and what was written about people.
+//! No token and no submissions, but it is about people, so the file is for its owner only.
 
 use std::io::{Cursor, Read, Write};
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use crate::db::Correction;
+use crate::db::{Correction, Fact};
 use crate::error::{Error, Result};
 use crate::report::model::Design;
 use crate::schedule::Schedule;
@@ -29,6 +29,9 @@ pub struct Backup {
     pub corrections: Vec<SavedCorrection>,
     /// What was called fine when answers were checked, by form.
     pub accepted: Vec<(String, String)>,
+    /// What the office wrote about people.
+    #[serde(default)]
+    pub facts: Vec<SavedFact>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -51,6 +54,14 @@ pub struct SavedCorrection {
     pub correction: Correction,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFact {
+    pub form_uid: String,
+    #[serde(flatten)]
+    pub fact: Fact,
+}
+
 impl Backup {
     pub fn new(
         saved_at: String,
@@ -58,8 +69,9 @@ impl Backup {
         reports: Vec<SavedReport>,
         corrections: Vec<SavedCorrection>,
         accepted: Vec<(String, String)>,
+        facts: Vec<SavedFact>,
     ) -> Self {
-        Self { format: FORMAT, saved_at, forms, reports, corrections, accepted }
+        Self { format: FORMAT, saved_at, forms, reports, corrections, accepted, facts }
     }
 
     pub fn pack(&self) -> Result<Vec<u8>> {
@@ -111,7 +123,7 @@ mod tests {
     #[test]
     fn refuses_other_files() {
         assert!(Backup::unpack(b"hello").unwrap_err().to_string().contains(".kobobackup"));
-        let mut backup = Backup::new("now".into(), vec![], vec![], vec![], vec![]);
+        let mut backup = Backup::new("now".into(), vec![], vec![], vec![], vec![], vec![]);
         assert_eq!(Backup::unpack(&backup.pack().unwrap()).unwrap().saved_at, "now");
         backup.format = FORMAT + 1;
         assert!(Backup::unpack(&backup.pack().unwrap()).unwrap_err().to_string().contains("newer"));

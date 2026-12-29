@@ -1,5 +1,8 @@
 //! Everything the app can do, apart from how the page asks for it (commands.rs).
 
+mod help;
+mod people;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -11,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::backup::{Backup, SavedCorrection, SavedReport};
+use crate::ai::Claude;
+use crate::backup::{Backup, SavedCorrection, SavedFact, SavedReport};
 use crate::db::{Column, Correction, Db, FileRow, FormRow, LEFT_OUT, ReportRow};
 use crate::docx::Template;
 use crate::docx::view::{WordView, view_file, view_template};
@@ -32,10 +36,16 @@ use crate::share::Shared;
 use crate::xlsx::Package;
 use crate::xlsx::view::{SheetView, Viewer};
 
+pub use help::*;
+pub use people::*;
+
 pub struct Core {
     db: Arc<Mutex<Db>>,
     secrets: Arc<Secrets>,
     client: Mutex<Option<Kobo>>,
+    claude: Mutex<Option<Claude>>,
+    /// Another server than Anthropic's, for tests.
+    claude_server: Option<String>,
     default_folder: PathBuf,
     /// One download or run at a time: a second click waits instead of doubling the work.
     working: tokio::sync::Mutex<()>,
@@ -53,6 +63,8 @@ pub struct Status {
     pub output_folder: String,
     /// Goes on working by the clock when its window is closed.
     pub background: bool,
+    /// None while help from Claude is off.
+    pub claude: Option<ClaudeKey>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -150,6 +162,8 @@ pub struct BackupInfo {
     pub saved_at: String,
     pub reports: Vec<String>,
     pub corrections: u32,
+    /// Things written about people.
+    pub facts: u32,
 }
 
 /// A report someone shared, before it is added.
@@ -177,7 +191,7 @@ pub struct SharedForm {
 }
 
 /// An Excel or Word file the person chose or dropped on the window.
-#[derive(Debug, Clone, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 #[ts(export)]
 pub enum TemplateSource {
@@ -210,6 +224,8 @@ pub struct ReportInfo {
     pub cells: u32,
     /// Files can be made. In a Word file people can write everything themselves.
     pub ready: bool,
+    /// Every submission gets its own file: it is one of a person's documents.
+    pub per_person: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -324,6 +340,7 @@ impl From<&ReportRow> for ReportInfo {
             word: r.design.word.is_some(),
             cells: r.design.filled() as u32,
             ready: r.design.word.is_some() || r.design.filled() > 0,
+            per_person: r.design.split == Split::PerSubmission,
         }
     }
 }
@@ -365,11 +382,17 @@ impl Core {
             db: Arc::new(Mutex::new(db)),
             secrets: Arc::new(secrets),
             client: Mutex::new(None),
+            claude: Mutex::new(None),
+            claude_server: None,
             default_folder,
             working: tokio::sync::Mutex::new(()),
             stopped: Arc::default(),
             looking: tokio::sync::Semaphore::new(4),
         }
+    }
+
+    pub fn with_claude_at(self, server: String) -> Self {
+        Self { claude_server: Some(server), ..self }
     }
 
     fn db(&self) -> MutexGuard<'_, Db> {
@@ -388,6 +411,7 @@ impl Core {
             connection: self.connection()?,
             output_folder: self.output_folder()?.to_string_lossy().into_owned(),
             background: self.background(),
+            claude: self.claude_key()?,
         })
     }
 
@@ -673,7 +697,7 @@ impl Core {
             let all = findings.len();
             findings.retain(|f| !accepted.contains(&f.mark));
             Ok(Checked {
-                submissions: crate::report::build::used(&source) as u32,
+                submissions: crate::report::build::used(&source).len() as u32,
                 accepted: (all - findings.len()) as u32,
                 findings,
             })
@@ -706,13 +730,15 @@ impl Core {
             };
             let reports = db.reports()?.into_iter().map(saved).collect::<Result<Vec<_>>>()?;
             let forms = db.forms_with_work()?;
-            let (mut corrections, mut accepted) = (Vec::new(), Vec::new());
+            let (mut corrections, mut accepted, mut facts) = (Vec::new(), Vec::new(), Vec::new());
             for (uid, _) in &forms {
                 let mine = db.corrections(uid)?.into_iter();
                 corrections.extend(mine.map(|correction| SavedCorrection { form_uid: uid.clone(), correction }));
                 accepted.extend(db.accepted(uid)?.into_iter().map(|mark| (uid.clone(), mark)));
+                let known = db.facts(uid, None)?.into_iter();
+                facts.extend(known.map(|fact| SavedFact { form_uid: uid.clone(), fact }));
             }
-            Backup::new(now(), forms, reports, corrections, accepted)
+            Backup::new(now(), forms, reports, corrections, accepted, facts)
         };
         write_whole(path, &backup.pack()?)?;
         Ok((&backup).into())
@@ -733,6 +759,7 @@ impl Core {
                 |uid: &str| backup.forms.iter().find(|(u, _)| u == uid).map_or("Form", |(_, name)| name.as_str());
             let mentioned = backup.reports.iter().map(|r| &r.form_uid);
             let mentioned = mentioned.chain(backup.corrections.iter().map(|c| &c.form_uid));
+            let mentioned = mentioned.chain(backup.facts.iter().map(|f| &f.form_uid));
             for uid in mentioned.chain(backup.accepted.iter().map(|(uid, _)| uid)) {
                 db.add_unseen_form(uid, known(uid))?;
             }
@@ -769,6 +796,9 @@ impl Core {
             }
             for c in &backup.corrections {
                 added.corrections += u32::from(db.add_correction(&c.form_uid, &c.correction, false)?);
+            }
+            for f in &backup.facts {
+                added.facts += u32::from(db.add_fact(&f.form_uid, &f.fact, false)?);
             }
             backup.accepted.iter().try_for_each(|(uid, mark)| db.set_accepted(uid, mark, true))
         })?;
@@ -809,9 +839,12 @@ impl Core {
             let (schema, rows) = load(&self.db(), form_uid)?;
             let recent = records(&schema, &rows[rows.len().saturating_sub(200)..]);
             let template = Template::open(&bytes)?;
-            let word = suggest_word(&template, &schema, &recent);
+            let mut word = suggest_word(&template, &schema, &recent);
             // A letter to somebody is made for everybody, with their name on the file.
             if let Some(person) = one_person(&template, &word) {
+                let mut others = self.db().reports()?;
+                others.retain(|r| r.form_uid == form_uid && r.design.split == Split::PerSubmission);
+                people::learned(&template, &mut word, &others);
                 design.split = Split::PerSubmission;
                 design.file_name.truncate(1);
                 design.file_name.push(person);
@@ -841,7 +874,7 @@ impl Core {
     pub fn report(&self, id: i64) -> Result<Report> {
         let (row, template) = {
             let db = self.db();
-            (db.report(id)?, db.template(id)?)
+            (people::whole_report(&db, id, false)?, db.template(id)?)
         };
         let (sheets, word) = look_at(&template)?;
         let layouts = sheets.iter().map(find_layout).collect();
@@ -849,7 +882,7 @@ impl Core {
     }
 
     pub fn save_design(&self, id: i64, design: &Design) -> Result<()> {
-        self.db().update_report(id, Column::Design, Some(&serde_json::to_string(design)?))
+        people::keep_design(&self.db(), id, design)
     }
 
     pub fn rename_report(&self, id: i64, name: &str) -> Result<()> {
@@ -1001,7 +1034,7 @@ impl Core {
         tokio::task::spawn_blocking(move || {
             let source = gathered.source(&row, &|_| None);
             let (asks, files) = row.design.word.as_ref().map_or(Ok(Default::default()), |word| asks(&source, word))?;
-            let used = crate::report::build::used(&source) as u32;
+            let used = crate::report::build::used(&source).len() as u32;
             Ok(Asked { asks, files, used, total: gathered.main.1.len() as u32, offline })
         })
         .await
@@ -1193,7 +1226,7 @@ impl Core {
     ) -> Result<RunResult> {
         let _one = self.working.lock().await;
         self.stopped.store(false, Ordering::Relaxed);
-        let row = Arc::new(self.db().report(id)?);
+        let row = Arc::new(people::whole_report(&self.db(), id, true)?);
         if !ReportInfo::from(&*row).ready {
             return Err(Error::msg(
                 "This report is not set up yet. Choose which answers go into the Excel file first.",
@@ -1226,7 +1259,7 @@ impl Core {
         let folder = self.output_folder()?;
         let made = row.clone();
         let stopped = self.stopped.clone();
-        let (paths, outcome, whole) = tokio::task::spawn_blocking(move || {
+        let (paths, outcome, whole, facts) = tokio::task::spawn_blocking(move || {
             let folder = match made.design.split {
                 Split::OneFile => folder,
                 _ => folder.join(safe_file_name(&made.name)),
@@ -1239,7 +1272,8 @@ impl Core {
             tell(0, 0);
             let mut outcome = gathered.build(&made, &kept, |file, total| {
                 std::fs::create_dir_all(&folder)?;
-                paths.push((write_new(&folder, &file.name, file.extension, &file.bytes)?, file.submissions));
+                let path = write_new(&folder, &file.name, file.extension, &file.bytes)?;
+                paths.push((path, file.submissions, file.about));
                 wanted = total;
                 tell(paths.len(), total);
                 Ok(!stopped.load(Ordering::Relaxed))
@@ -1247,19 +1281,24 @@ impl Core {
             if outcome.missing_photos > 0 {
                 outcome.warnings.push(missing_photos(outcome.missing_photos, &made));
             }
+            let mut facts = Vec::new();
+            for about in paths.iter().filter_map(|(_, _, about)| *about) {
+                facts.extend(people::said_in(&gathered.template, &made.design, about)?);
+            }
             let whole = paths.len() == wanted;
             if !whole {
                 outcome.warnings.push(format!("You stopped it. {} of {wanted} files were made.", paths.len()));
             }
-            Ok::<_, Error>((paths, outcome, whole))
+            Ok::<_, Error>((paths, outcome, whole, facts))
         })
         .await
         .map_err(Error::other)??;
 
         let db = self.db();
         let files = db.together(|| {
-            let add = |(path, submissions): (PathBuf, usize)| {
-                let file = db.add_file(&row, &path.to_string_lossy(), submissions as u32, automatic, &now())?;
+            people::keep_facts(&db, &row.form_uid, facts)?;
+            let add = |(path, submissions, about): (PathBuf, usize, Option<i64>)| {
+                let file = db.add_file(&row, &path.to_string_lossy(), submissions as u32, about, automatic, &now())?;
                 Ok(db.file(file)?.into())
             };
             paths.into_iter().map(add).collect::<Result<Vec<_>>>()
@@ -1506,6 +1545,7 @@ impl From<&Backup> for BackupInfo {
             saved_at: b.saved_at.clone(),
             reports: b.reports.iter().map(|r| r.name.clone()).collect(),
             corrections: b.corrections.len() as u32,
+            facts: b.facts.len() as u32,
         }
     }
 }
@@ -1572,9 +1612,7 @@ fn look_at(template: &[u8]) -> Result<(Vec<SheetView>, Option<WordView>)> {
     }
     let template = Template::open(template)?;
     if template.blanks.iter().all(|b| b.picture) {
-        return Err(Error::bad_template(
-            "it has no blanks. In Word, write what changes in square brackets, such as [Name] or [Date], and try again",
-        ));
+        return Err(Error::NoBlanks);
     }
     Ok((vec![], Some(view_template(&template)?)))
 }

@@ -6,12 +6,13 @@ import { FolderOpen, ListChecks } from "lucide-react"
 import type { ReactNode } from "react"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
 
-import { fileKind } from "@/components/file-kind"
+import { fileKind, isWordFile } from "@/components/file-kind"
 import { Button } from "@/components/ui/button"
 import { Dialog } from "@/components/ui/dialog"
 import { Notice, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
 import { toast } from "@/components/ui/toast"
 import { api, problemOf, refreshAfterRun } from "@/lib/api"
+import type { FileInfo } from "@/lib/bindings/FileInfo"
 import type { Progress } from "@/lib/bindings/Progress"
 import type { RunResult } from "@/lib/bindings/RunResult"
 import type { Scheduled } from "@/lib/bindings/Scheduled"
@@ -21,29 +22,50 @@ import { colors, font, radius, space } from "@/styles/tokens.stylex"
 type Report = { id: number; name: string; word: boolean }
 /** `saved`: from the answers downloaded last time. `checked`: the same, and someone saw what looks odd. */
 type How = "saved" | "checked"
-type State = { report: Report; how?: How; progress?: Progress; result?: RunResult; error?: unknown }
+/** Something that makes files. */
+export type Job = {
+  name: string
+  /** What one of its files is called: "Excel file". */
+  noun: string
+  make: (how: How | undefined, onProgress: (progress: Progress) => void) => Promise<RunResult>
+  /** The report whose answers can be looked at, when some look odd. */
+  report?: number
+}
+type State = { job: Job; how?: How; progress?: Progress; result?: RunResult; error?: unknown }
 
-const RunContext = createContext<(report: Report, how?: How) => void>(() => {})
+const RunContext = createContext<(job: Job, how?: How) => void>(() => {})
+
+/** Starts a job and shows how it goes. */
+export const useMake = () => useContext(RunContext)
 
 /** Starts making a report's files. For a Word file it first asks what only people know. */
-export const useRun = () => useContext(RunContext)
+export function useRun() {
+  const make = useMake()
+  const navigate = useNavigate()
+  return useCallback(
+    (report: Report, how?: How) => {
+      if (report.word && !how) return void navigate({ to: "/reports/$id/write", params: { id: report.id } })
+      const { id, name, word } = report
+      make({ name, noun: `${fileKind(word).name} file`, report: id, make: (how, onProgress) => api.runReport(id, { saved: !!how, checked: how === "checked" }, onProgress) }, how)
+    },
+    [make, navigate],
+  )
+}
 
 export function RunProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State | null>(null)
   const turn = useRef(0)
-  const navigate = useNavigate()
 
-  const start = useCallback((report: Report, how?: How) => {
-    if (report.word && !how) return void navigate({ to: "/reports/$id/write", params: { id: report.id } })
+  const start = useCallback((job: Job, how?: How) => {
     const mine = ++turn.current
-    const update = (next: Omit<State, "report" | "how">) => mine === turn.current && setState({ report, how, ...next })
+    const update = (next: Omit<State, "job" | "how">) => mine === turn.current && setState({ job, how, ...next })
     update({})
-    api
-      .runReport(report.id, { saved: !!how, checked: how === "checked" }, (progress) => update({ progress }))
+    job
+      .make(how, (progress) => update({ progress }))
       .then((result) => update({ result }))
       .catch((error: unknown) => update({ error }))
       .finally(refreshAfterRun)
-  }, [navigate])
+  }, [])
 
   useEffect(() => {
     const stop = listen<Scheduled>("scheduled", ({ payload: { reportName, files, problem } }) => {
@@ -71,6 +93,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
 }
 
 const open = (id: number) => api.openFile(id).catch(toast.problem)
+const iconOf = (file: FileInfo) => fileKind(isWordFile(file.name)).icon
 const reveal = (id: number) => api.showFile(id).catch(toast.problem)
 
 function RunDialog({
@@ -82,7 +105,7 @@ function RunDialog({
   state: State | null
   running: boolean
   onClose: () => void
-  onStart: (report: Report, how?: How) => void
+  onStart: (job: Job, how?: How) => void
 }) {
   const navigate = useNavigate()
   // Kept while the dialog fades out.
@@ -90,23 +113,23 @@ function RunDialog({
   if (state) last.current = state
   const shown = last.current
   if (!shown) return null
-  const { report, how, progress, result, error } = shown
+  const { job, how, progress, result, error } = shown
   const files = result?.files ?? []
   const [first] = files
   const toCheck = result?.toCheck ?? 0
-  const { name: kind, icon: Icon } = fileKind(report.word)
+  const { report } = job
 
   const title = running
-    ? `Creating “${report.name}”`
+    ? `Creating “${job.name}”`
     : error
-      ? "The file was not created"
+      ? `The ${job.noun} was not created`
       : toCheck > 0
         ? "Some answers look odd"
         : files.length === 0
         ? "There is nothing to write"
         : files.length === 1
-          ? `Your ${kind} file is ready`
-          : `${files.length} ${kind} files are ready`
+          ? `The ${job.noun} is ready`
+          : `${plural(files.length, job.noun)} are ready`
 
   return (
     <Dialog
@@ -117,20 +140,20 @@ function RunDialog({
       footer={
         error ? (
           <>
-            {problemOf(error).kind === "offline" && <Button onClick={() => onStart(report, "saved")}>Use saved answers</Button>}
-            <Button variant="primary" onClick={() => onStart(report, how)}>
+            {problemOf(error).kind === "offline" && <Button onClick={() => onStart(job, "saved")}>Use saved answers</Button>}
+            <Button variant="primary" onClick={() => onStart(job, how)}>
               Try again
             </Button>
           </>
-        ) : toCheck > 0 ? (
+        ) : toCheck > 0 && report !== undefined ? (
           <>
-            <Button onClick={() => onStart(report, "checked")}>Create anyway</Button>
+            <Button onClick={() => onStart(job, "checked")}>Create anyway</Button>
             <Button
               variant="primary"
               icon={ListChecks}
               onClick={() => {
                 onClose()
-                void navigate({ to: "/reports/$id/check", params: { id: report.id } })
+                void navigate({ to: "/reports/$id/check", params: { id: report } })
               }}
             >
               Look at them
@@ -142,13 +165,13 @@ function RunDialog({
               Show in folder
             </Button>
             {files.length === 1 && (
-              <Button variant="primary" icon={Icon} onClick={() => open(first.id)}>
+              <Button variant="primary" icon={iconOf(first)} onClick={() => open(first.id)}>
                 Open
               </Button>
             )}
           </>
         ) : running ? (
-          (progress?.writing || progress?.photos) && progress.total > 1 && <StopButton key={report.id} />
+          (progress?.writing || progress?.photos) && progress.total > 1 && <StopButton key={job.name} />
         ) : (
           <Button onClick={onClose}>Close</Button>
         )
@@ -174,12 +197,14 @@ function RunDialog({
       {files.length > 0 && result && (
         <>
           <ul {...stylex.props(styles.files)}>
-            {files.slice(0, 100).map((f) => (
+            {files.slice(0, 100).map((f) => {
+              const Icon = iconOf(f)
+              return (
               <li key={f.id} {...stylex.props(styles.file)}>
                 <Icon size={18} aria-hidden {...stylex.props(styles.icon)} />
                 <span {...stylex.props(styles.name)}>
                   {f.name}
-                  <span {...stylex.props(styles.count)}>{plural(f.submissions, "submission")}</span>
+                  {report !== undefined && <span {...stylex.props(styles.count)}>{plural(f.submissions, "submission")}</span>}
                 </span>
                 {files.length > 1 && (
                   <Button size="sm" variant="ghost" onClick={() => open(f.id)}>
@@ -187,7 +212,8 @@ function RunDialog({
                   </Button>
                 )}
               </li>
-            ))}
+              )
+            })}
           </ul>
           <p {...stylex.props(styles.path)}>Saved in {first?.folder}</p>
         </>

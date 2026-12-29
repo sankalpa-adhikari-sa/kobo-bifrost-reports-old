@@ -1,9 +1,11 @@
 // The files a report makes when it is not one for all: which of them, and what is different in each.
 import * as stylex from "@stylexjs/stylex"
+import { ArrowDownToLine } from "lucide-react"
 import { type ClipboardEvent, type KeyboardEvent, memo, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Checkbox, Input, SearchInput, Select } from "@/components/ui/controls"
+import { IconButton } from "@/components/ui/icon-button"
 import { Panel } from "@/components/ui/page"
 import type { Ask } from "@/lib/bindings/Ask"
 import type { AskFile } from "@/lib/bindings/AskFile"
@@ -42,6 +44,8 @@ export function Files({ files, asks, word, change }: { files: readonly AskFile[]
       return { written: { ...w.written, ...Object.fromEntries(shown.flatMap((f, r) => columns.map((c, i) => [f.path + c.name, next[r]?.[i] ?? ""]))) } }
     })
   }
+  const first = (column: string) => shown.filter(on).map((f) => word.written[f.path + column]?.trim()).find(Boolean)
+  const sameForAll = (column: string, text: string) => change((w) => ({ written: { ...w.written, ...Object.fromEntries(shown.filter(on).map((f) => [f.path + column, text])) } }))
   // As in Excel: down the column.
   const move = (e: KeyboardEvent, row: number, column: number) => {
     const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" || (e.key === "Enter" && !e.nativeEvent.isComposing) ? 1 : 0
@@ -86,11 +90,19 @@ export function Files({ files, asks, word, change }: { files: readonly AskFile[]
               <thead>
                 <tr>
                   <th {...stylex.props(styles.head)}>For</th>
-                  {columns.map((c) => (
-                    <th key={c.name} {...stylex.props(styles.head)}>
-                      {c.label}
-                    </th>
-                  ))}
+                  {columns.map((c) => {
+                    const text = first(c.name)
+                    return (
+                      <th key={c.name} {...stylex.props(styles.head)}>
+                        <span {...stylex.props(styles.column)}>
+                          {c.label}
+                          {text && shown.length > 1 && (
+                            <IconButton variant="ghost" icon={ArrowDownToLine} label={`Write “${text.length > 24 ? `${text.slice(0, 24)}…` : text}” in all rows`} onClick={() => sameForAll(c.name, text)} />
+                          )}
+                        </span>
+                      </th>
+                    )
+                  })}
                 </tr>
               </thead>
               <tbody>
@@ -162,6 +174,7 @@ const styles = stylex.create({
   list: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", columnGap: space[4], rowGap: space[2.5], padding: space[4] },
   table: { width: "100%", borderCollapse: "separate", borderSpacing: 0, paddingInline: space[3], paddingBottom: space[2] },
   head: { position: "sticky", top: 0, zIndex: 1, paddingInline: space[1], paddingTop: space[3], paddingBottom: space[1.5], fontSize: font.ui, fontWeight: 500, textAlign: "start", backgroundColor: colors.card },
+  column: { display: "flex", alignItems: "center", gap: space[1], minHeight: 28 },
   cell: { minWidth: 130, padding: space[1] },
   name: { minWidth: 200 },
   about: { display: "block", fontSize: font.xs, color: colors.mutedForeground },

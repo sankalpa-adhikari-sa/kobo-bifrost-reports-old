@@ -5,7 +5,7 @@ mod docx;
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use docx::{docx, p, row, table, text_of};
+use docx::{docx, p, row, sum, table, text_of};
 use kobo_excel_builder_lib::docx::Template;
 use kobo_excel_builder_lib::kobo::form::FormSchema;
 use kobo_excel_builder_lib::photo::Photo;
@@ -264,12 +264,6 @@ fn more_lines_stay_under_the_first() {
 
 #[test]
 fn a_letter_is_set_up_by_its_template() {
-    let sum = |name: &str, tag: &str| {
-        format!(
-            "<w:sdt><w:sdtPr><w:alias w:val=\"{name}\"/><w:tag w:val=\"={tag}\"/><w:showingPlcHdr/><w:text/></w:sdtPr>\
-             <w:sdtContent><w:r><w:t>[{name}]</w:t></w:r></w:sdtContent></w:sdt>"
-        )
-    };
     let grant = sum("अनुदान रकम", "[जम्मा रकम]*[अनुदान प्रतिशत]/100");
     let sign = table(&row(&["[सम्झौता मिति]", "[सम्झौता मिति]"]));
     let body = [
@@ -283,13 +277,14 @@ fn a_letter_is_set_up_by_its_template() {
     let person = one_person(&Template::open(&template).unwrap(), word(&mut design)).unwrap();
     assert!(matches!(&person, Part::Field { key, .. } if key.ends_with("name")), "the letter is to one person");
     assert!(one_person(&Template::open(&report()).unwrap(), &suggested(&report()).word.unwrap()).is_none());
-    assert_eq!(word(&mut design).per_file, ["जम्मा रकम"], "the day and the percentage are the same for all");
+    assert_eq!(word(&mut design).per_file, ["सम्झौता मिति", "जम्मा रकम"], "the percentage is the same for all");
     assert!(!word(&mut design).blanks.contains_key("सम्झौता मिति"), "a visit is another day");
 
     design.split = Split::PerSubmission;
     let made = make(&template, &design);
     let names = |asks: &[Ask]| asks.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&made.asks), ["सम्झौता मिति", "जम्मा रकम", "अनुदान प्रतिशत", "जम्मा रकम", "जम्मा रकम"]);
+    let own = ["सम्झौता मिति", "जम्मा रकम"];
+    assert_eq!(names(&made.asks), [&own[..], &["अनुदान प्रतिशत"], &own, &own].concat());
     assert!(made.text(0).contains("[अनुदान रकम]"), "an amount nobody can work out yet stays open");
 
     design.file_name = vec![Part::Text { text: "पत्र ".into() }, person];
@@ -298,11 +293,11 @@ fn a_letter_is_set_up_by_its_template() {
 
     // The second one gets no letter.
     let second = made.letters[1].path.clone();
-    assert_eq!((made.letters.len(), made.asks[3].path.as_str()), (3, format!("{second}जम्मा रकम").as_str()));
+    assert_eq!((made.letters.len(), made.asks[4].path.as_str()), (3, format!("{second}जम्मा रकम").as_str()));
     let w = word(&mut design);
     w.without.push(second.clone());
     w.written.insert("अनुदान प्रतिशत".into(), "50".into());
-    w.written.insert("सम्झौता मिति".into(), "2083/09/14".into());
+    w.written.insert(made.asks[0].path.clone(), "2083/09/14".into());
     w.written.insert(made.asks[1].path.clone(), "132957".into());
     let made = make(&template, &design);
     assert_eq!((made.files.len(), made.outcome.used, made.letters.len()), (2, 2, 3), "it can be put back");

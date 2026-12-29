@@ -2,11 +2,13 @@ import * as stylex from "@stylexjs/stylex"
 import { useForm } from "@tanstack/react-form"
 import { useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, useNavigate } from "@tanstack/react-router"
-import { Archive, Check, ClipboardList } from "lucide-react"
+import { Archive, Check, ClipboardList, Sparkles } from "lucide-react"
 import { useState } from "react"
 
 import { NameCell } from "@/components/data-table"
+import { useClaude } from "@/components/claude"
 import { useForms } from "@/components/form-list"
+import { LinkButton } from "@/components/link-button"
 import { type Template, TemplateDrop } from "@/components/template-drop"
 import { Button } from "@/components/ui/button"
 import { Input, SearchInput } from "@/components/ui/controls"
@@ -17,6 +19,8 @@ import type { Progress } from "@/lib/bindings/Progress"
 import { moment, plural } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
+import { FindBlanks } from "./find-blanks"
+
 const route = getRouteApi("/new")
 
 export function NewReportPage() {
@@ -26,6 +30,8 @@ export function NewReportPage() {
   const navigate = useNavigate()
   const [typed, setTyped] = useState("")
   const [progress, setProgress] = useState<Progress>()
+  const claude = useClaude()
+  const [finding, setFinding] = useState(false)
 
   const form = useForm({
     defaultValues: { formUid: chosen ?? "", template: null as Template | null, name: "" },
@@ -126,7 +132,37 @@ export function NewReportPage() {
         <form.Subscribe selector={(s) => [s.values, s.isSubmitting, s.errorMap.onSubmit] as const}>
           {([values, submitting, error]) => (
             <div {...stylex.props(styles.end)}>
-              {!!error && !submitting && <ProblemNotice error={error} />}
+              {!!error && !submitting && problemOf(error).kind !== "noBlanks" && <ProblemNotice error={error} />}
+              {!!error && !submitting && problemOf(error).kind === "noBlanks" && (
+                <Notice
+                  tone="warn"
+                  action={
+                    claude ? (
+                      <Button icon={Sparkles} onClick={() => setFinding(true)}>
+                        Find them with Claude
+                      </Button>
+                    ) : (
+                      <LinkButton to="/settings">Open Settings</LinkButton>
+                    )
+                  }
+                >
+                  <p>{problemOf(error).message}</p>
+                  <p>{claude ? "Claude can also look for what changes, and you see it before it is used." : "Or turn on help from Claude in Settings. It looks for what changes in a finished letter."}</p>
+                </Notice>
+              )}
+              {values.template && (
+                <FindBlanks
+                  open={finding}
+                  template={values.template}
+                  formUid={values.formUid}
+                  onClose={() => setFinding(false)}
+                  onDone={(template) => {
+                    setFinding(false)
+                    form.setFieldValue("template", template)
+                    void form.handleSubmit()
+                  }}
+                />
+              )}
               {submitting && progress && (
                 <ProgressBar
                   label={progress.total > 0 ? `Downloading the submissions: ${progress.done.toLocaleString("en")} of ${progress.total.toLocaleString("en")}` : "Reading the form…"}

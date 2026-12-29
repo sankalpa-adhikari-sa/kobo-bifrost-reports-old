@@ -22,6 +22,7 @@ import { changeSheet, drop, landing, moveCell, setCell, setList, sheetIn, whereU
 import { cellName, parseCell } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
+import { AskClaude } from "./ask-claude"
 import { CellPanel } from "./cell-panel"
 import { CellChips } from "./chips"
 import { type Editor, EditorContext, SheetContext, type SheetEditor, useEditor, useSheet } from "./context"
@@ -204,10 +205,13 @@ function SheetNote() {
     const { row, lastRow, repeat } = sheet.list
     const entries = repeat && catalog.groups.find((g) => g.kind === "repeat" && g.questions[0]?.field.repeat === repeat)?.title
     return (
-      <p {...stylex.props(styles.note, styles.noteLine)}>
-        <span {...stylex.props(styles.noteRow)}>{row}</span> This row is written for {entries ? `every entry of “${entries}”` : "every submission"}.{lastRow === row + 1 && ` The old entry in row ${lastRow} is replaced.`}
-        {lastRow > row + 1 && ` The old entries in rows ${row + 1} to ${lastRow} are replaced.`}
-      </p>
+      <div {...stylex.props(styles.note, styles.noteLine)}>
+        <p {...stylex.props(styles.noteText)}>
+          <span {...stylex.props(styles.noteRow)}>{row}</span> This row is written for {entries ? `every entry of “${entries}”` : "every submission"}.{lastRow === row + 1 && ` The old entry in row ${lastRow} is replaced.`}
+          {lastRow > row + 1 && ` The old entries in rows ${row + 1} to ${lastRow} are replaced.`}
+        </p>
+        <AskClaude sheet={view.name} />
+      </div>
     )
   }
   const guess = async () => {
@@ -354,7 +358,8 @@ const styles = stylex.create({
   center: { display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0, minHeight: 0 },
   board: { flexGrow: 1, minHeight: 0 },
   note: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space[2], minHeight: 38, flexShrink: 0, paddingInline: space[3], paddingBlock: space[1], fontSize: font.ui, color: colors.mutedForeground, borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: colors.border },
-  noteLine: { display: "block", lineHeight: 1.6, paddingBlock: 8 },
+  noteLine: { flexWrap: "nowrap" },
+  noteText: { flexGrow: 1, minWidth: 0, paddingBlock: 4, lineHeight: 1.6 },
   noteRow: { paddingInline: 7, paddingBlock: 1, borderRadius: radius.full, fontSize: font.xs, fontWeight: 700, color: "white", backgroundColor: "#1f7a45" },
   sheetList: { display: "flex", flexGrow: 1, minWidth: 0, gap: 2, overflowX: "auto", scrollbarWidth: "none" },
   sheet: {

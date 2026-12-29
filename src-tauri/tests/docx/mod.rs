@@ -16,10 +16,21 @@ pub fn p(text: &str) -> String {
     )
 }
 
+/// An amount whose tag says how it is worked out.
+#[allow(dead_code)]
+pub fn sum(name: &str, tag: &str) -> String {
+    format!(
+        "<w:sdt><w:sdtPr><w:alias w:val=\"{name}\"/><w:tag w:val=\"={tag}\"/><w:showingPlcHdr/><w:text/></w:sdtPr>\
+         <w:sdtContent><w:r><w:t>[{name}]</w:t></w:r></w:sdtContent></w:sdt>"
+    )
+}
+
+#[allow(dead_code)]
 pub fn row(cells: &[&str]) -> String {
     format!("<w:tr>{}</w:tr>", cells.iter().map(|c| format!("<w:tc>{}</w:tc>", p(c))).collect::<String>())
 }
 
+#[allow(dead_code)]
 pub fn table(rows: &str) -> String {
     format!("<w:tbl><w:tblPr/><w:tblGrid/>{rows}</w:tbl>")
 }
@@ -62,6 +73,7 @@ pub fn docx(body: &str) -> Vec<u8> {
 }
 
 /// A line for every paragraph and every row of a table, with `|` between cells.
+#[allow(dead_code)]
 pub fn text_of(file: &[u8]) -> String {
     fn lines(e: &Element, out: &mut String) {
         for c in e.elements() {

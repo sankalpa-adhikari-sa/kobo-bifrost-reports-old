@@ -6,14 +6,23 @@ import type { Answers } from "./bindings/Answers"
 import type { Asked } from "./bindings/Asked"
 import type { BackupInfo } from "./bindings/BackupInfo"
 import type { Checked } from "./bindings/Checked"
+import type { ClaudeKey } from "./bindings/ClaudeKey"
 import type { Connection } from "./bindings/Connection"
 import type { Design } from "./bindings/Design"
+import type { Drafted } from "./bindings/Drafted"
+import type { DraftWish } from "./bindings/DraftWish"
 import type { FileInfo } from "./bindings/FileInfo"
 import type { FormDetail } from "./bindings/FormDetail"
 import type { FormInfo } from "./bindings/FormInfo"
 import type { Format } from "./bindings/Format"
+import type { FoundField } from "./bindings/FoundField"
+import type { NewBlank } from "./bindings/NewBlank"
+import type { People } from "./bindings/People"
+import type { Person } from "./bindings/Person"
+import type { PersonTexts } from "./bindings/PersonTexts"
 import type { Preview } from "./bindings/Preview"
 import type { Progress } from "./bindings/Progress"
+import type { Proposals } from "./bindings/Proposals"
 import type { Report } from "./bindings/Report"
 import type { ReportInfo } from "./bindings/ReportInfo"
 import type { RunResult } from "./bindings/RunResult"
@@ -23,8 +32,9 @@ import type { SheetDesign } from "./bindings/SheetDesign"
 import type { Status } from "./bindings/Status"
 import type { Submission } from "./bindings/Submission"
 import type { TemplateSource } from "./bindings/TemplateSource"
+import type { WantedField } from "./bindings/WantedField"
 
-export type Problem = { kind: "notConnected" | "badToken" | "offline" | "template" | "other"; message: string }
+export type Problem = { kind: "notConnected" | "badToken" | "offline" | "template" | "leftOut" | "noKey" | "badKey" | "noBlanks" | "other"; message: string }
 
 /** The error of a command, or anything else thrown, as something to show. */
 export function problemOf(error: unknown): Problem {
@@ -43,6 +53,16 @@ function channel(onProgress?: OnProgress) {
   progress.onmessage = (p) => onProgress?.(p)
   return progress
 }
+
+/** Saving that is still going on. What is read next must have it in it. */
+let saving: Promise<unknown> = Promise.resolve()
+
+/** Call it before the page is left, not when the saving starts. */
+export function readAfter(save: Promise<unknown>) {
+  saving = Promise.allSettled([saving, save])
+}
+
+const afterSaving = <T>(read: () => Promise<T>) => saving.then(read)
 
 export const api = {
   connect: (server: string, token: string) => invoke<Connection>("connect", { server, token }),
@@ -74,6 +94,9 @@ export const api = {
   /** `checked`: go on although some answers look odd. */
   runReport: (id: number, how: { saved: boolean; checked: boolean }, onProgress?: OnProgress) =>
     invoke<RunResult>("run_report", { id, ...how, progress: channel(onProgress) }),
+  savePerson: (uid: string, id: number, texts: PersonTexts) => invoke<void>("save_person", { uid, id, texts }),
+  makeDocuments: (uid: string, id: number, reports: number[], onProgress?: OnProgress) =>
+    invoke<RunResult>("make_documents", { uid, id, reports, progress: channel(onProgress) }),
   acceptFindings: (id: number, marks: string[], on: boolean) => invoke<void>("accept_findings", { id, marks, on }),
   /** Null takes a correction back. */
   correctAnswer: (uid: string, id: number, key: string, value: string | null) => invoke<void>("correct_answer", { uid, id, key, value }),
@@ -82,6 +105,18 @@ export const api = {
   openBackup: (path: string) => invoke<BackupInfo>("open_backup", { path }),
   restoreBackup: (path: string) => invoke<BackupInfo>("restore_backup", { path }),
   stopRun: () => invoke<void>("stop_run"),
+  // Help from Claude (src-tauri/src/core/help.rs). Each of these sends something to it.
+  setKey: (key: string) => invoke<ClaudeKey>("set_key", { key }),
+  forgetKey: () => invoke<void>("forget_key"),
+  openKeyPage: () => invoke<void>("open_key_page"),
+  /** Questions for what nothing is set up for yet: the blanks of a Word file, or the columns of a sheet. */
+  propose: (id: number, design: Design, sheet: string | null) => invoke<Proposals>("propose", { id, design, sheet }),
+  findBlanks: (source: TemplateSource, formUid: string, onProgress?: OnProgress) =>
+    invoke<NewBlank[]>("find_blanks", { source, formUid, progress: channel(onProgress) }),
+  /** Sends nothing: the file with names in brackets in place of the texts. */
+  putBlanks: (source: TemplateSource, blanks: NewBlank[]) => invoke<TemplateSource>("put_blanks", { source, blanks }),
+  draft: (wish: DraftWish) => invoke<Drafted>("draft", { wish }),
+  readPapers: (files: string[], fields: WantedField[]) => invoke<FoundField[]>("read_papers", { files, fields }),
   openFile: (id: number) => invoke<void>("open_file", { id }),
   showFile: (id: number) => invoke<void>("show_file", { id }),
   forgetFile: (id: number) => invoke<void>("forget_file", { id }),
@@ -108,7 +143,11 @@ export const queries = {
     }),
   check: (id: number) => queryOptions({ queryKey: ["check", id], queryFn: () => invoke<Checked>("check_report", { id, progress: channel() }), staleTime: 0 }),
   reports: queryOptions({ queryKey: ["reports"], queryFn: () => invoke<ReportInfo[]>("list_reports") }),
-  report: (id: number) => queryOptions({ queryKey: ["report", id], queryFn: () => invoke<Report>("get_report", { id }) }),
+  report: (id: number) => queryOptions({ queryKey: ["report", id], queryFn: () => afterSaving(() => invoke<Report>("get_report", { id })) }),
+  people: (uid: string) => queryOptions({ queryKey: ["people", uid], queryFn: () => afterSaving(() => invoke<People>("get_people", { uid, progress: channel() })) }),
+  /** Never one from before: what is written elsewhere would be lost when it is saved again. */
+  person: (uid: string, id: number) =>
+    queryOptions({ queryKey: ["person", uid, id], queryFn: () => afterSaving(() => invoke<Person>("get_person", { uid, id, progress: channel() })), gcTime: 0 }),
   preview: (id: number, design: Design) =>
     queryOptions({
       queryKey: ["preview", id, design],
@@ -138,13 +177,13 @@ export const queryClient = new QueryClient({
 
 /** After answers were corrected or downloaded: everything that shows them. */
 export async function answersChanged(uid: string) {
-  const all = [["form", uid], ["forms"], ["check"], ["preview"], ["asks"]].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+  const all = [["form", uid], ["forms"], ["check"], ["preview"], ["asks"], ["people", uid], ["person", uid]].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
   await Promise.all(all)
 }
 
 /** After files were made or a form was downloaded. */
 export function refreshAfterRun() {
-  for (const queryKey of [["files"], ["reports"], ["forms"], ["form"], ["report"], ["preview"], ["check"], ["asks"]]) {
+  for (const queryKey of [["files"], ["reports"], ["forms"], ["form"], ["report"], ["preview"], ["check"], ["asks"], ["people"], ["person"]]) {
     void queryClient.invalidateQueries({ queryKey })
   }
 }

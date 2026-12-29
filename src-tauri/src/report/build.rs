@@ -46,6 +46,8 @@ pub struct Built {
     pub bytes: Vec<u8>,
     /// Submissions in it.
     pub submissions: usize,
+    /// The one it is about, when every submission gets its own.
+    pub about: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
@@ -109,11 +111,12 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
         let template = Template::open(source.template)?;
         let mut open = false;
         for part in &parts {
+            let about = ctx.about(part);
             let word::Made { package, missing, open: left } = word::file(&ctx, &template, word, part)?;
             outcome.missing_photos += missing;
             open |= left;
             let (name, extension) = (ctx.file_name(part), template.extension());
-            if !each(Built { name, extension, bytes: package.save()?, submissions: part.len() }, parts.len())? {
+            if !each(Built { name, extension, bytes: package.save()?, submissions: part.len(), about }, parts.len())? {
                 break;
             }
         }
@@ -137,7 +140,8 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
         }
         let (bytes, values) = recalculate(package)?;
         calculated &= values;
-        if !each(Built { name: ctx.file_name(part), extension, bytes, submissions: part.len() }, parts.len())? {
+        let (name, about) = (ctx.file_name(part), ctx.about(part));
+        if !each(Built { name, extension, bytes, submissions: part.len(), about }, parts.len())? {
             break;
         }
     }
@@ -147,10 +151,23 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
     Ok(outcome)
 }
 
-/// How many submissions the report uses.
-pub fn used(source: &Source) -> usize {
+/// What a report writes: every question with the ways it is written.
+pub fn written_by(design: &Design) -> Vec<(&str, Vec<&Format>)> {
+    let mut cells: Vec<(CellRef, &CellContent)> = design
+        .sheets
+        .iter()
+        .flat_map(|s| &s.cells)
+        .filter_map(|(address, content)| Some((CellRef::parse(address)?, content)))
+        .collect();
+    cells.sort_by_key(|(at, _)| (at.row, at.col));
+    let blanks = design.word.iter().flat_map(|w| w.blanks.values());
+    written_in(cells.into_iter().map(|(_, c)| c).chain(blanks).flat_map(|c| &c.parts).chain(&design.file_name))
+}
+
+/// The submissions the report uses, oldest first.
+pub fn used(source: &Source) -> Vec<i64> {
     let ctx = Context::new(source);
-    ctx.wanted(&ctx.records()).len()
+    ctx.wanted(&ctx.records()).iter().map(|r| word::id_of(r)).collect()
 }
 
 /// The photos the files will show, each once: all of them, or those of the first file.
@@ -249,18 +266,8 @@ impl<'a> Context<'a> {
             .collect()
     }
 
-    /// What the report writes: every question with the ways it is written.
     pub(super) fn written(&self) -> Vec<(&'a str, Vec<&'a Format>)> {
-        let design = self.source.design;
-        let mut cells: Vec<(CellRef, &CellContent)> = design
-            .sheets
-            .iter()
-            .flat_map(|s| &s.cells)
-            .filter_map(|(address, content)| Some((CellRef::parse(address)?, content)))
-            .collect();
-        cells.sort_by_key(|(at, _)| (at.row, at.col));
-        let blanks = design.word.iter().flat_map(|w| w.blanks.values());
-        written_in(cells.into_iter().map(|(_, c)| c).chain(blanks).flat_map(|c| &c.parts).chain(&design.file_name))
+        written_by(self.source.design)
     }
 
     /// The files without the ones someone left out.
@@ -270,6 +277,10 @@ impl<'a> Context<'a> {
             files.retain(|f| self.file_path(f).is_none_or(|p| !word.without.contains(&p)));
         }
         files
+    }
+
+    fn about(&self, records: &[&Record]) -> Option<i64> {
+        records.first().filter(|_| self.source.design.split == Split::PerSubmission).map(|r| word::id_of(r))
     }
 
     /// What the names of everything written for one of several files start with: `@12|`.

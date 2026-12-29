@@ -18,7 +18,7 @@ pub(super) const PART: &str = "app:part";
 pub(super) const COPY: &str = "app:copy";
 pub(super) const PICTURE: &str = "app:picture";
 /// In place of a tab or a line break in a paragraph's text.
-const GAP: char = '\u{1}';
+pub(super) const GAP: char = '\u{1}';
 /// A blank in a text is one letter that no text has: this one plus the blank's number.
 const MARK: u32 = 0xF_0000;
 
@@ -73,27 +73,29 @@ pub struct Template {
 impl Template {
     pub fn open(bytes: &[u8]) -> Result<Self> {
         let package = Package::open(bytes)?;
-        let main = package.document_path()?;
-        let mut paths = vec![main.clone()];
-        let links = package.relationships(&main)?;
-        paths.extend(links.into_iter().filter(|r| ["header", "footer"].contains(&r.kind.as_str())).map(|r| r.target));
-        paths.dedup();
         let mut reader = Reader::default();
-        let mut stories = Vec::new();
-        for path in paths {
-            let mut document = package.document(&path)?;
-            if !document.root.name.starts_with("w:") {
-                return Err(Error::bad_template(
-                    "it was made by another program. Open it in Word, save it, and try again",
-                ));
-            }
+        let mut stories = stories(&package)?;
+        for (_, document) in &mut stories {
             let body = document.root.child("body").is_some();
             let place = if body { document.root.child_mut("body").unwrap() } else { &mut document.root };
             let nodes = std::mem::take(&mut place.children);
             place.children = reader.list(nodes, &Around { repeats: body, ..Default::default() });
-            stories.push((path, document));
         }
         Ok(Self { package, stories, blanks: reader.blanks, parts: reader.parts })
+    }
+
+    /// All it says, with the names of its blanks in brackets.
+    pub fn words(&self) -> String {
+        let mut out = String::new();
+        for (_, document) in &self.stories {
+            for c in own_text(&document.root.children, true).chars() {
+                match blank_of(c).and_then(|n| self.blanks.get(n)) {
+                    Some(blank) => out.push_str(&format!("[{}]", blank.name)),
+                    None => out.push(if c == GAP { '\t' } else { c }),
+                }
+            }
+        }
+        out.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
     }
 
     pub fn extension(&self) -> &'static str {
@@ -106,6 +108,23 @@ impl Template {
         let nepali = text.chars().filter(|c| ('\u{900}'..='\u{97f}').contains(c)).count();
         nepali * 3 > text.chars().filter(|c| c.is_alphabetic()).count()
     }
+}
+
+/// The text of a Word file itself, then its headers and footers, with their places in the file.
+pub(super) fn stories(package: &Package) -> Result<Vec<(String, Document)>> {
+    let main = package.document_path()?;
+    let mut paths = vec![main.clone()];
+    let links = package.relationships(&main)?;
+    paths.extend(links.into_iter().filter(|r| ["header", "footer"].contains(&r.kind.as_str())).map(|r| r.target));
+    paths.dedup();
+    let read = |path: String| {
+        let document = package.document(&path)?;
+        if !document.root.name.starts_with("w:") {
+            return Err(Error::bad_template("it was made by another program. Open it in Word, save it, and try again"));
+        }
+        Ok((path, document))
+    };
+    paths.into_iter().map(read).collect()
 }
 
 /// Where in the template the reader is.
@@ -401,7 +420,7 @@ impl Part {
     }
 }
 
-fn each_paragraph(nodes: &mut [Node], f: &mut impl FnMut(&mut Element)) {
+pub(super) fn each_paragraph(nodes: &mut [Node], f: &mut impl FnMut(&mut Element)) {
     for node in nodes {
         if let Node::Element(e) = node {
             if e.name == "w:p" {
@@ -478,7 +497,7 @@ fn brackets(text: &str) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-fn clean(name: &str) -> String {
+pub(super) fn clean(name: &str) -> String {
     let name = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')).unwrap_or(name).replace(['|', '@'], "/");
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }

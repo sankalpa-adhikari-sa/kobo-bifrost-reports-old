@@ -2,6 +2,7 @@
 //! controls nobody filled in yet. Everything else in the file stays as it was made.
 
 pub mod fill;
+pub mod make;
 pub mod template;
 pub mod view;
 

@@ -298,7 +298,7 @@ export function removeLink(design: Design, id: string): Design {
 
 // ---- Word files. The rules match `Writer` on the Rust side (src-tauri/src/report/word.rs). ----
 
-const noWord: WordDesign = { filters: [], sort: [], newestPer: null, blanks: {}, parts: {}, perFile: [], written: {}, without: [], chosen: {} }
+const noWord: WordDesign = { filters: [], sort: [], newestPer: null, blanks: {}, helpers: {}, parts: {}, perFile: [], written: {}, without: [], chosen: {} }
 
 export const wordOf = (design: Design): WordDesign => design.word ?? noWord
 

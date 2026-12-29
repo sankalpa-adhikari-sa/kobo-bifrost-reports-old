@@ -14,6 +14,11 @@ export type WordDesign = { filters: Array<Filter>, sort: Array<Sort>, newestPer:
  */
 blanks: { [key in string]: CellContent }, 
 /**
+ * How other letters work out what the sums here need. By its name, which is no blank of this
+ * template.
+ */
+helpers: { [key in string]: CellContent }, 
+/**
  * By the part's id: what the template's repeated parts are repeated for.
  */
 parts: { [key in string]: PartDesign }, 

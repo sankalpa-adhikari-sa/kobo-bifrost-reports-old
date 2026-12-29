@@ -16,7 +16,10 @@ import { colors, font, space } from "@/styles/tokens.stylex"
 
 const filters = [{ name: "Backup", extensions: ["kobobackup"] }]
 
-const holds = (b: BackupInfo) => [plural(b.reports.length, "report"), ...(b.corrections > 0 ? [plural(b.corrections, "correction")] : [])].join(" and ")
+function holds(b: BackupInfo): string {
+  const all = [plural(b.reports.length, "report"), b.corrections > 0 && plural(b.corrections, "correction"), b.facts > 0 && `${plural(b.facts, "text")} about people`].filter((t) => t !== false)
+  return all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : (all[0] ?? "")
+}
 
 /** All reports and corrections in one file, and back again. */
 export function BackupRows() {
@@ -47,20 +50,20 @@ export function BackupRows() {
     mutationFn: (path: string) => api.restoreBackup(path),
     onSuccess: (added) => {
       setFound(null)
-      for (const queryKey of [["reports"], ["forms"], ["form"], ["check"], ["preview"]]) void client.invalidateQueries({ queryKey })
-      const nothing = added.reports.length === 0 && added.corrections === 0
-      toast.done(nothing ? "Everything in the backup is here already" : `${holds(added)} ${added.reports.length + added.corrections === 1 ? "was" : "were"} added`)
+      for (const queryKey of [["reports"], ["report"], ["forms"], ["form"], ["check"], ["preview"], ["people"]]) void client.invalidateQueries({ queryKey })
+      const count = added.reports.length + added.corrections + added.facts
+      toast.done(count === 0 ? "Everything in the backup is here already" : `${holds(added)} ${count === 1 ? "was" : "were"} added`)
     },
   })
   const shown = last.current
   return (
     <>
-      <PanelRow icon={Save} title="Save a backup" text="All your reports with their Excel and Word files, and your corrections, in one file. For a new computer, or if this one breaks.">
+      <PanelRow icon={Save} title="Save a backup" text="All your reports with their Excel and Word files, your corrections and what you wrote about people, in one file. For a new computer, or if this one breaks.">
         <Button size="sm" pending={make.isPending} onClick={() => make.mutate()}>
           Save a backup
         </Button>
       </PanelRow>
-      <PanelRow icon={ArchiveRestore} title="Bring back a backup" text="Adds what is missing here. Reports and corrections you already have stay as they are.">
+      <PanelRow icon={ArchiveRestore} title="Bring back a backup" text="Adds what is missing here. What you already have stays as it is.">
         <Button size="sm" pending={look.isPending} onClick={() => look.mutate()}>
           Open a backup
         </Button>

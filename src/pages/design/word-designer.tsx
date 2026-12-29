@@ -17,6 +17,7 @@ import { dropInBlank, setBlank, whereInWord, wordOf } from "@/lib/design"
 import { plural } from "@/lib/format"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
+import { AskClaude } from "./ask-claude"
 import { type Editor, EditorContext, type Selected, WordContext, type WordEditor } from "./context"
 import { isDragged } from "./drag"
 import { FilePanel } from "./file-panel"
@@ -107,6 +108,7 @@ export function WordDesigner({ report, form, view }: { report: Report; form: For
                     <i {...stylex.props(styles.sample, styles.byApp)} /> {plural(filled, "blank")} filled by the app
                     <i {...stylex.props(styles.sample, styles.byYou)} /> {texts.length - filled} you write each time
                   </span>
+                  {filled < texts.length && <AskClaude />}
                 </BottomBar>
               </div>
               <Settings tabs={tabs} tab={tab} onTab={setTab}>

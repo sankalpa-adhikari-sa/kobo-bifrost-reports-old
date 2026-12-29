@@ -84,7 +84,7 @@ function BlankSettings({ blank }: { blank: BlankView }) {
           parts={parts}
           many={!one}
           autos={autos}
-          sums={sumNames(view, blank)}
+          sums={[...sumNames(view, blank), ...Object.keys(word.helpers)]}
           usual={(part) => {
             if (part.kind === "text") return part
             const question = part.kind === "field" ? catalog.byKey.get(part.key) : undefined

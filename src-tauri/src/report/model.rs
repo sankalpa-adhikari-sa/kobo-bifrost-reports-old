@@ -32,6 +32,9 @@ pub struct WordDesign {
     pub newest_per: Option<String>,
     /// By the blank's id.
     pub blanks: BTreeMap<String, CellContent>,
+    /// How other letters work out what the sums here need. By its name, which is no blank of this
+    /// template.
+    pub helpers: BTreeMap<String, CellContent>,
     /// By the part's id: what the template's repeated parts are repeated for.
     pub parts: BTreeMap<String, PartDesign>,
     /// Blanks outside of parts that are asked for anew for every file, when one run makes several.
@@ -43,6 +46,22 @@ pub struct WordDesign {
     pub without: Vec<String>,
     /// Of a part with photos: which of its copies someone chose, by the part's name as above.
     pub chosen: BTreeMap<String, Vec<String>>,
+}
+
+impl WordDesign {
+    /// What someone wrote. Where all files should say the same and nothing is written for them,
+    /// what only the file `file` (`@12|`) says counts.
+    pub fn said(&self, path: &str, file: &str) -> Option<&str> {
+        let get = |path: &str| self.written.get(path).map(|t| t.trim()).filter(|t| !t.is_empty());
+        get(path).or_else(|| get(&format!("{file}{path}")))
+    }
+
+    pub fn is_left_out(&self, path: &str, file: &str) -> bool {
+        let own = format!("{file}{path}");
+        self.without
+            .iter()
+            .any(|p| p == path || *p == own && self.written.get(path).is_none_or(|t| t.trim().is_empty()))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -404,7 +423,8 @@ impl Design {
             }
         }
         of_parts(&self.file_name, &mut keys);
-        self.contents().for_each(|c| of_parts(&c.parts, &mut keys));
+        let helpers = self.word.iter().flat_map(|w| w.helpers.values());
+        self.contents().chain(helpers).for_each(|c| of_parts(&c.parts, &mut keys));
         for list in self.choices() {
             keys.extend(list.filters.iter().map(|f| f.key.as_str()));
             keys.extend(list.sort.iter().map(|s| s.key.as_str()));

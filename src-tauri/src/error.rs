@@ -18,6 +18,16 @@ pub enum Error {
     /// No answer from the server: offline, wrong address, timeout.
     #[error("{0}")]
     Offline(String),
+    #[error("Their submission is left out of every report. Use it again to make documents.")]
+    LeftOut,
+    #[error("Turn on help from Claude in Settings first.")]
+    NoKey,
+    #[error("The key for Claude is not accepted. Copy it again, or make a new one, and enter it in Settings.")]
+    BadKey,
+    #[error(
+        "This file has no blanks. In Word, write what changes in square brackets, such as [Name] or [Date], and try again."
+    )]
+    NoBlanks,
     #[error("Something went wrong with the saved data: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("The file could not be read or written: {0}")]
@@ -45,6 +55,10 @@ impl Error {
             Self::BadToken => "badToken",
             Self::Offline(_) => "offline",
             Self::Template(_) => "template",
+            Self::LeftOut => "leftOut",
+            Self::NoKey => "noKey",
+            Self::BadKey => "badKey",
+            Self::NoBlanks => "noBlanks",
             _ => "other",
         }
     }

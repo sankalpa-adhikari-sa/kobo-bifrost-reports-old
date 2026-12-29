@@ -1,5 +1,5 @@
-//! Keeps the KoboToolbox token in the operating system's password store. Computers without one
-//! (some Linux desktops) get a file only the person's own account can read.
+//! Keeps the KoboToolbox token and the key for Claude in the operating system's password store.
+//! Computers without one (some Linux desktops) get files only the person's own account can read.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,13 +8,20 @@ use crate::error::{Error, Result};
 
 const SERVICE: &str = "app.koboexcel.builder";
 
+/// The account of the key for Claude. The others are servers of KoboToolbox.
+pub const CLAUDE: &str = "claude";
+
 pub struct Secrets {
-    fallback: PathBuf,
+    folder: PathBuf,
 }
 
 impl Secrets {
     pub fn new(data_dir: &Path) -> Self {
-        Self { fallback: data_dir.join("token") }
+        Self { folder: data_dir.to_owned() }
+    }
+
+    fn file(&self, account: &str) -> PathBuf {
+        self.folder.join(if account == CLAUDE { "claude-key" } else { "token" })
     }
 
     /// Saves the token; `true` when it went to the password store. Blocks: call it off the main thread.
@@ -26,13 +33,13 @@ impl Secrets {
         });
         match stored {
             Ok(back) if back == token => {
-                let _ = fs::remove_file(&self.fallback);
+                let _ = fs::remove_file(self.file(account));
                 return Ok(true);
             }
-            Ok(_) => log::warn!("the password store did not keep the token"),
+            Ok(_) => log::warn!("the password store did not keep what it was given"),
             Err(e) => log::warn!("no password store: {e}"),
         }
-        write_private(&self.fallback, token)?;
+        write_private(&self.file(account), token)?;
         Ok(false)
     }
 
@@ -40,7 +47,7 @@ impl Secrets {
         if let Ok(token) = keyring::Entry::new(SERVICE, account).and_then(|e| e.get_password()) {
             return Ok(Some(token));
         }
-        match fs::read_to_string(&self.fallback) {
+        match fs::read_to_string(self.file(account)) {
             Ok(token) => Ok(Some(token)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -52,7 +59,7 @@ impl Secrets {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
             Err(e) => log::warn!("password store: {e}"),
         }
-        match fs::remove_file(&self.fallback) {
+        match fs::remove_file(self.file(account)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Io(e)),
             _ => Ok(()),
         }

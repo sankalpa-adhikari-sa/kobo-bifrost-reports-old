@@ -8,6 +8,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::ai::KEY_PAGE;
 use crate::core::*;
 use crate::error::{Error, Result};
 use crate::report::model::{Design, Format, SheetDesign};
@@ -40,6 +41,51 @@ pub async fn disconnect(core: App<'_>) -> Result<()> {
 #[tauri::command]
 pub fn open_token_page(app: AppHandle, server: String) -> Result<()> {
     app.opener().open_url(Core::token_page(&server)?, None::<&str>).map_err(Error::other)
+}
+
+#[tauri::command]
+pub async fn set_key(core: App<'_>, key: String) -> Result<ClaudeKey> {
+    core.set_key(&key).await
+}
+
+#[tauri::command]
+pub async fn forget_key(core: App<'_>) -> Result<()> {
+    core.forget_key().await
+}
+
+#[tauri::command]
+pub fn open_key_page(app: AppHandle) -> Result<()> {
+    app.opener().open_url(KEY_PAGE, None::<&str>).map_err(Error::other)
+}
+
+#[tauri::command]
+pub async fn propose(core: App<'_>, id: i64, design: Design, sheet: Option<String>) -> Result<Proposals> {
+    core.propose(id, design, sheet.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn find_blanks(
+    core: App<'_>,
+    source: TemplateSource,
+    form_uid: String,
+    progress: Channel<Progress>,
+) -> Result<Vec<NewBlank>> {
+    core.find_blanks(&source, &form_uid, report_to(progress)).await
+}
+
+#[tauri::command(async)]
+pub fn put_blanks(source: TemplateSource, blanks: Vec<NewBlank>) -> Result<TemplateSource> {
+    Core::put_blanks(&source, blanks)
+}
+
+#[tauri::command]
+pub async fn draft(core: App<'_>, wish: DraftWish) -> Result<Drafted> {
+    core.draft(wish).await
+}
+
+#[tauri::command]
+pub async fn read_papers(core: App<'_>, files: Vec<String>, fields: Vec<WantedField>) -> Result<Vec<FoundField>> {
+    core.read_papers(&files, fields).await
 }
 
 #[tauri::command]
@@ -195,6 +241,32 @@ pub async fn get_asks(
     progress: Channel<Progress>,
 ) -> Result<Asked> {
     core.asks(id, design, refresh, report_to(progress)).await
+}
+
+#[tauri::command]
+pub async fn get_people(core: App<'_>, uid: String, progress: Channel<Progress>) -> Result<People> {
+    core.people(&uid, report_to(progress)).await
+}
+
+#[tauri::command]
+pub async fn get_person(core: App<'_>, uid: String, id: i64, progress: Channel<Progress>) -> Result<Person> {
+    core.person(&uid, id, report_to(progress)).await
+}
+
+#[tauri::command(async)]
+pub fn save_person(core: App, uid: String, id: i64, texts: PersonTexts) -> Result<()> {
+    core.save_person(&uid, id, &texts)
+}
+
+#[tauri::command]
+pub async fn make_documents(
+    core: App<'_>,
+    uid: String,
+    id: i64,
+    reports: Vec<i64>,
+    progress: Channel<Progress>,
+) -> Result<RunResult> {
+    core.make_documents(&uid, id, &reports, report_to(progress)).await
 }
 
 #[tauri::command]

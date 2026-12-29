@@ -2,11 +2,11 @@
 // Only here can the password store be left out, so a test never touches a real one.
 #![cfg(target_os = "linux")]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kobo_excel_builder_lib::core::{Core, Run, TemplateSource};
+use kobo_excel_builder_lib::core::{Core, Person, Run, Stage, TemplateSource};
 use kobo_excel_builder_lib::db::Db;
 use kobo_excel_builder_lib::error::Error;
 use kobo_excel_builder_lib::report::model::{CellContent, Format, Link, Part, Split};
@@ -497,4 +497,118 @@ async fn a_word_report_asks_first() {
     assert!(app.replace_template(id, &template()).unwrap_err().to_string().contains("fills a Word file"));
     server.down.store(true, Ordering::SeqCst);
     assert!(app.asks(id, app.report(id).unwrap().design, true, |_| {}).await.unwrap().offline);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_has_all_documents() {
+    let (server, address) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    app.connect(&address, TOKEN).await.unwrap();
+    let word = |name: &str, body: &str| {
+        let path = dir.path().join(format!("{name}.dotx"));
+        std::fs::write(&path, docx::docx(body)).unwrap();
+        TemplateSource::Path { path: path.to_string_lossy().into() }
+    };
+    assert!(app.people("aForm1", |_| {}).await.unwrap().documents.is_empty());
+
+    let grant = docx::sum("अनुदान रकम", "[खर्च रकम]*[अनुदान प्रतिशत]/100");
+    let agreement = [
+        docx::p("[पत्र संख्या]"),
+        docx::p("श्री [आवेदकको नाम], मिति [सम्झौता मिति]"),
+        docx::p("खर्च [खर्च रकम] को [अनुदान प्रतिशत]% ले X").replace("X</w:t></w:r>", &format!("</w:t></w:r>{grant}")),
+    ];
+    let agreement = app.create_report("१ सम्झौता", "aForm1", &word("a", &agreement.concat()), |_| {}).await.unwrap();
+    let board = docx::p("[आवेदकको नाम]: अनुदान रु. [अनुदान रकम], सम्झौता [सम्झौता मिति]");
+    let board = app.create_report("२ बोर्ड", "aForm1", &word("b", &board), |_| {}).await.unwrap();
+    // The board has no blank for the cost, but its amount needs it.
+    let design = app.report(board).unwrap().design;
+    assert_eq!(design.word.as_ref().unwrap().per_file, ["सम्झौता मिति", "खर्च रकम"]);
+    let asked = app.asks(board, design, false, |_| {}).await.unwrap();
+    let names: Vec<&str> = asked.asks.iter().take(3).map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["खर्च रकम", "अनुदान प्रतिशत", "सम्झौता मिति"]);
+
+    let people = app.people("aForm1", |_| {}).await.unwrap();
+    assert_eq!(people.documents.iter().map(|d| d.report).collect::<Vec<_>>(), [agreement, board]);
+    assert_eq!((people.people[1].who.as_str(), people.people[1].about.as_str()), ("व्यक्ति 2", "बाँके"));
+    assert_eq!(people.people[1].documents, [Stage::ToMake; 2]);
+
+    let mut person = app.person("aForm1", 2, |_| {}).await.unwrap();
+    let shared: Vec<(&str, bool, usize)> =
+        person.asks.iter().map(|a| (a.ask.name.as_str(), a.office, a.documents.len())).collect();
+    assert_eq!(shared, [("सम्झौता मिति", false, 2), ("खर्च रकम", false, 2), ("अनुदान प्रतिशत", true, 2)]);
+    assert_eq!(person.documents.iter().map(|d| d.asks.len()).collect::<Vec<_>>(), [1, 0]);
+    let texts = &mut person.texts;
+    for (name, text) in [("सम्झौता मिति", "2083/9/1"), ("खर्च रकम", "2000"), ("अनुदान प्रतिशत", "50")]
+    {
+        texts.written.insert(format!("@2|{name}"), text.into());
+    }
+    texts.documents[0].written.insert("@2|पत्र संख्या".into(), "7".into());
+    // Nothing is taken over about somebody else.
+    texts.documents[0].written.insert("@3|पत्र संख्या".into(), "8".into());
+    app.save_person("aForm1", 2, texts).unwrap();
+
+    let made = app.make_documents("aForm1", 2, &[agreement, board], |_| {}).await.unwrap();
+    assert_eq!((made.files.len(), made.outcome.warnings.len()), (2, 0), "{:?}", made.outcome.warnings);
+    assert!(made.files.iter().all(|f| f.folder.ends_with("People/व्यक्ति 2")), "{}", made.files[0].folder);
+    let text = |id| docx::text_of(&std::fs::read(app.file_path(id).unwrap()).unwrap());
+    let first = text(made.files[0].id);
+    assert!(first.starts_with("७\nश्री व्यक्ति २, मिति २०८३/९/१\nखर्च २,०००.०० को ५०% ले १,०००.००"), "{first}");
+    assert_eq!(text(made.files[1].id), "व्यक्ति २: अनुदान रु. १,०००.००, सम्झौता २०८३/९/१\n");
+
+    let person = app.person("aForm1", 2, |_| {}).await.unwrap();
+    assert!(person.documents.iter().all(|d| d.stage == Stage::Made) && person.files.len() == 2);
+    std::fs::remove_file(app.file_path(made.files[0].id).unwrap()).unwrap();
+    assert_eq!(app.people("aForm1", |_| {}).await.unwrap().people[1].documents, [Stage::ToMake, Stage::Made]);
+
+    // The next one gets what the office said last, but never what is somebody's own.
+    let next = app.person("aForm1", 3, |_| {}).await.unwrap().texts;
+    assert_eq!(next.written, BTreeMap::from([("@3|अनुदान प्रतिशत".to_string(), "50".to_string())]));
+    assert!(next.documents[0].written.is_empty());
+
+    // The report's own page has the same texts, and a change there counts everywhere.
+    let mut design = app.report(agreement).unwrap().design;
+    let written = &mut design.word.as_mut().unwrap().written;
+    assert_eq!((written["@2|खर्च रकम"].as_str(), written["@2|पत्र संख्या"].as_str()), ("2000", "7"));
+    written.insert("@2|खर्च रकम".into(), "3000".into());
+    written.insert("@1|खर्च रकम".into(), "100".into());
+    written.insert("अनुदान प्रतिशत".into(), "40".into());
+    app.save_design(agreement, &design).unwrap();
+    let cost = |p: &Person, id: i64| p.texts.written.get(&format!("@{id}|खर्च रकम")).cloned();
+    assert_eq!(cost(&app.person("aForm1", 2, |_| {}).await.unwrap(), 2).as_deref(), Some("3000"));
+    let run = app.run(agreement, Run::Saved { checked: true }, |_| {}).await.unwrap();
+    assert_eq!(run.files.len(), 3);
+    let person = app.person("aForm1", 1, |_| {}).await.unwrap();
+    assert_eq!((person.texts.written["@1|अनुदान प्रतिशत"].as_str(), person.files.len()), ("40", 1));
+
+    // A day for all of them comes first. Without one, everybody has their own.
+    let mut design = app.report(board).unwrap().design;
+    design.word.as_mut().unwrap().per_file.retain(|n| n != "सम्झौता मिति");
+    app.save_design(board, &design).unwrap();
+    let boards = async || app.run(board, Run::Saved { checked: true }, |_| {}).await.unwrap().files;
+    let of_second = boards().await.iter().map(|f| text(f.id)).find(|t| t.starts_with("व्यक्ति २")).unwrap();
+    assert!(of_second.ends_with("सम्झौता २०८३/९/१\n"), "{of_second}");
+    design.word.as_mut().unwrap().written.insert("सम्झौता मिति".into(), "2083/10/5".into());
+    app.save_design(board, &design).unwrap();
+    assert!(boards().await.iter().all(|f| text(f.id).ends_with("सम्झौता २०८३/१०/५\n")));
+
+    // Two people with one name have a folder each.
+    server.rows.lock().unwrap()[2]["name"] = json!("व्यक्ति 2");
+    app.form("aForm1", true, |_| {}).await.unwrap();
+    let made = app.make_documents("aForm1", 3, &[board], |_| {}).await.unwrap();
+    assert!(made.files[0].folder.ends_with("People/व्यक्ति 2 (3)"), "{}", made.files[0].folder);
+    assert!(made.outcome.warnings[0].contains("still open"));
+
+    // All of it is in a backup, and gone with the account.
+    let path = dir.path().join("b.kobobackup");
+    assert!(app.save_backup(&path).unwrap().facts >= 5);
+    app.disconnect().await.unwrap();
+    app.connect(&address, TOKEN).await.unwrap();
+    assert_eq!(cost(&app.person("aForm1", 2, |_| {}).await.unwrap(), 2), None);
+    app.restore_backup(&path).unwrap();
+    assert_eq!(cost(&app.person("aForm1", 2, |_| {}).await.unwrap(), 2).as_deref(), Some("3000"));
+
+    app.leave_out("aForm1", 2, true).unwrap();
+    assert!(app.person("aForm1", 2, |_| {}).await.unwrap_err().to_string().contains("left out"));
+    assert_eq!(app.people("aForm1", |_| {}).await.unwrap().people.len(), 2);
 }

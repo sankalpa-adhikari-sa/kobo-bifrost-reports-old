@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 
 import { toast } from "@/components/ui/toast"
-import { api, queries, queryClient } from "@/lib/api"
+import { api, queries, queryClient, readAfter } from "@/lib/api"
 import type { Design } from "@/lib/bindings/Design"
 
 type State = { past: Design[]; now: Design; future: Design[]; tag: string | null }
@@ -57,9 +57,11 @@ export function useDesignHistory(id: number, saved: Design) {
       .then(() => {
         queryClient.setQueryData(queries.report(id).queryKey, (r) => r && { ...r, design })
         void queryClient.invalidateQueries({ queryKey: queries.reports.queryKey })
+        void queryClient.invalidateQueries({ queryKey: ["people"] })
       })
       .catch((error) => toast.problem(error, "Your last change was not saved"))
       .finally(() => setSaving(false))
+    readAfter(waiting.current)
     return waiting.current
   }, [id])
 

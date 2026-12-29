@@ -3,4 +3,8 @@
 /**
  * What a backup holds, or what was added from it.
  */
-export type BackupInfo = { savedAt: string, reports: Array<string>, corrections: number, };
+export type BackupInfo = { savedAt: string, reports: Array<string>, corrections: number, 
+/**
+ * Things written about people.
+ */
+facts: number, };

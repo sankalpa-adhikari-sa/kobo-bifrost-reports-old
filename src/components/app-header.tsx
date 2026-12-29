@@ -14,7 +14,7 @@ import { queries } from "@/lib/api"
 import { setTheme, useDark, useTheme } from "@/lib/theme"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
-type Crumb = Pick<LinkProps, "to" | "params"> & { label: string; icon?: LucideIcon; /** Given by people, so it can be long. */ name?: boolean }
+type Crumb = Pick<LinkProps, "to" | "params" | "search"> & { label: string; icon?: LucideIcon; /** Given by people, so it can be long. */ name?: boolean }
 
 const ToolsContext = createContext<HTMLElement | null>(null)
 
@@ -46,8 +46,11 @@ function useCrumbs(): Crumb[] {
   const { id, uid } = useParams({ strict: false })
   const reports = useQuery(queries.reports)
   const forms = useQuery(queries.forms)
+  const ofPerson = path.startsWith("/people/")
+  const person = useQuery({ ...queries.people(uid ?? ""), enabled: ofPerson && uid !== undefined }).data?.people.find((p) => p.id === id)
   const page = Object.values(pages).find((p) => path === p.to || p.starts.some((s) => path.startsWith(s))) ?? pages.reports
   const crumbs: Crumb[] = [{ to: page.to, label: page.label, icon: page.icon }]
+  if (ofPerson) return [{ ...crumbs[0], label: page.label, search: { form: uid } }, { name: true, label: person?.who ?? "…" }]
   if (path === "/new") crumbs.push({ label: "New report" })
   if (id !== undefined) crumbs.push({ to: "/reports/$id", params: { id }, name: true, label: reports.data?.find((r) => r.id === id)?.name ?? "…" })
   if (path.endsWith("/design")) crumbs.push({ label: "Set up" })

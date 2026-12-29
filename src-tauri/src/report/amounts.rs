@@ -98,6 +98,16 @@ pub fn calculate(formula: &str, blank: &mut dyn FnMut(&str) -> Option<f64>) -> O
     (sum.at == sum.text.len() && n.is_finite()).then_some(n)
 }
 
+/// The blanks a sum needs.
+pub fn names_in(formula: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    calculate(formula, &mut |name| {
+        names.push(name.to_owned());
+        Some(1.0)
+    });
+    names
+}
+
 struct Sum<'a> {
     text: Vec<char>,
     at: usize,

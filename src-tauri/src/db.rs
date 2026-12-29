@@ -84,6 +84,22 @@ const MIGRATIONS: &[&str] = &[
         data BLOB NOT NULL
     );
 ",
+    "
+    -- What the office knows about a submission, by the name of the blank it goes into. Written once
+    -- for all documents about it.
+    CREATE TABLE facts (
+        form_uid TEXT NOT NULL REFERENCES forms (uid) ON DELETE CASCADE,
+        submission INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        written_at TEXT NOT NULL,
+        PRIMARY KEY (form_uid, submission, name)
+    ) WITHOUT ROWID;
+    -- For a file about one submission: which one.
+    ALTER TABLE files ADD COLUMN form_uid TEXT;
+    ALTER TABLE files ADD COLUMN submission INTEGER;
+    CREATE INDEX files_by_submission ON files (form_uid, submission);
+",
 ];
 
 /// The key of a correction that leaves its whole submission out.
@@ -98,6 +114,17 @@ pub struct Correction {
     pub value: String,
     pub was: String,
     pub created_at: String,
+}
+
+/// Something the office wrote about a submission.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fact {
+    pub submission: i64,
+    /// The id of the blank it goes into.
+    pub name: String,
+    pub value: String,
+    pub written_at: String,
 }
 
 #[derive(Debug, Clone)]
@@ -133,7 +160,11 @@ pub struct FileRow {
     pub submissions: u32,
     pub automatic: bool,
     pub created_at: String,
+    /// The one submission it is about.
+    pub submission: Option<i64>,
 }
+
+const FILE: &str = "SELECT id, report_id, report_name, path, submissions, automatic, created_at, submission FROM files";
 
 const REPORT: &str = "SELECT r.id, r.name, r.form_uid, f.name, r.template_name, r.design, r.schedule, r.created_at,
     r.checked_at, r.data_mark, (SELECT max(created_at) FROM files WHERE report_id = r.id)
@@ -215,7 +246,7 @@ impl Db {
         }
         tx.execute(
             "DELETE FROM forms WHERE listed = 0 AND uid NOT IN (SELECT form_uid FROM reports)
-             AND uid NOT IN (SELECT form_uid FROM corrections)",
+             AND uid NOT IN (SELECT form_uid FROM corrections) AND uid NOT IN (SELECT form_uid FROM facts)",
             [],
         )?;
         tx.commit()?;
@@ -330,11 +361,35 @@ impl Db {
         Ok(())
     }
 
-    /// Forms with corrections or accepted findings, with their names.
+    // ---- what is known about people ----
+
+    /// Of one submission, or of all in the form.
+    pub fn facts(&self, uid: &str, submission: Option<i64>) -> Result<Vec<Fact>> {
+        let mut q = self.0.prepare(
+            "SELECT submission, name, value, written_at FROM facts WHERE form_uid = ?1 AND (?2 IS NULL OR submission = ?2)
+             ORDER BY submission, name",
+        )?;
+        let row = |r: &rusqlite::Row| {
+            Ok(Fact { submission: r.get(0)?, name: r.get(1)?, value: r.get(2)?, written_at: r.get(3)? })
+        };
+        Ok(q.query_map(params![uid, submission], row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `replace`: over one that is there already.
+    pub fn add_fact(&self, uid: &str, f: &Fact, replace: bool) -> Result<bool> {
+        let sql = match replace {
+            true => "INSERT OR REPLACE INTO facts VALUES (?, ?, ?, ?, ?)",
+            false => "INSERT OR IGNORE INTO facts VALUES (?, ?, ?, ?, ?)",
+        };
+        Ok(self.0.execute(sql, params![uid, f.submission, f.name, f.value, f.written_at])? > 0)
+    }
+
+    /// Forms with corrections, accepted findings or something known about people, with their names.
     pub fn forms_with_work(&self) -> Result<Vec<(String, String)>> {
         let mut q = self.0.prepare(
             "SELECT uid, name FROM forms WHERE uid IN
-             (SELECT form_uid FROM corrections UNION SELECT form_uid FROM accepted UNION SELECT form_uid FROM reports)",
+             (SELECT form_uid FROM corrections UNION SELECT form_uid FROM accepted UNION SELECT form_uid FROM reports
+              UNION SELECT form_uid FROM facts)",
         )?;
         Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
     }
@@ -374,10 +429,11 @@ impl Db {
         Ok(())
     }
 
-    /// Forgets everything downloaded from KoboToolbox, and the corrections of it; reports stay.
+    /// Forgets everything downloaded from KoboToolbox, and what was corrected or written about it;
+    /// reports stay.
     pub fn forget_answers(&mut self) -> Result<()> {
         let tx = self.0.transaction()?;
-        for table in ["submissions", "photos", "corrections", "accepted"] {
+        for table in ["submissions", "photos", "corrections", "accepted", "facts"] {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         tx.execute("UPDATE forms SET synced_at = NULL", [])?;
@@ -454,10 +510,20 @@ impl Db {
 
     // ---- files ----
 
-    pub fn add_file(&self, report: &ReportRow, path: &str, submissions: u32, automatic: bool, at: &str) -> Result<i64> {
+    /// `about`: the submission, when it is about only one.
+    pub fn add_file(
+        &self,
+        report: &ReportRow,
+        path: &str,
+        submissions: u32,
+        about: Option<i64>,
+        automatic: bool,
+        at: &str,
+    ) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO files (report_id, report_name, path, submissions, automatic, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            params![report.id, report.name, path, submissions, automatic, at],
+            "INSERT INTO files (report_id, report_name, path, submissions, automatic, created_at, form_uid, submission)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![report.id, report.name, path, submissions, automatic, at, report.form_uid, about],
         )?;
         Ok(self.0.last_insert_rowid())
     }
@@ -472,19 +538,20 @@ impl Db {
 
     /// The newest files, of one report or of all.
     pub fn files(&self, report: Option<i64>) -> Result<Vec<FileRow>> {
-        let mut q = self.0.prepare(
-            "SELECT id, report_id, report_name, path, submissions, automatic, created_at FROM files
-             WHERE ?1 IS NULL OR report_id = ?1 ORDER BY id DESC LIMIT 500",
-        )?;
+        let mut q = self.0.prepare(&format!("{FILE} WHERE ?1 IS NULL OR report_id = ?1 ORDER BY id DESC LIMIT 500"))?;
         Ok(q.query_map([report], file_row)?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The files about one submission of a form, or about any single one, newest first.
+    pub fn files_about(&self, uid: &str, submission: Option<i64>) -> Result<Vec<FileRow>> {
+        let mut q = self.0.prepare(&format!(
+            "{FILE} WHERE form_uid = ?1 AND submission IS NOT NULL AND (?2 IS NULL OR submission = ?2) ORDER BY id DESC"
+        ))?;
+        Ok(q.query_map(params![uid, submission], file_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn file(&self, id: i64) -> Result<FileRow> {
-        Ok(self.0.query_row(
-            "SELECT id, report_id, report_name, path, submissions, automatic, created_at FROM files WHERE id = ?",
-            [id],
-            file_row,
-        )?)
+        Ok(self.0.query_row(&format!("{FILE} WHERE id = ?"), [id], file_row)?)
     }
 
     pub fn forget_file(&self, id: i64) -> Result<()> {
@@ -522,5 +589,6 @@ fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
         submissions: r.get(4)?,
         automatic: r.get(5)?,
         created_at: r.get(6)?,
+        submission: r.get(7)?,
     })
 }

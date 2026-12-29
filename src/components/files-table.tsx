@@ -36,7 +36,10 @@ const columns: Column<FileInfo>[] = [
     ),
   },
 ]
-const ofReportColumns = columns.filter((c) => c.id !== "report")
+const columnsOf = {
+  report: columns.filter((c) => c.id !== "report"),
+  person: columns.filter((c) => !["submissions", "how"].includes(c.id)),
+}
 
 const views: View<FileInfo>[] = [
   { value: "all", label: "All" },
@@ -57,29 +60,33 @@ const fields = (files: readonly FileInfo[], ofReport: boolean): FilterField<File
   ]
 }
 
-/** Files the app made, everywhere or from one report. */
-export function FilesTable({ files, ofReport = false, title, empty }: { files: readonly FileInfo[] | undefined; ofReport?: boolean; title?: string; empty: ReactNode }) {
+/** Files the app made, everywhere or of one report or person. */
+export function FilesTable({ files, of, title, empty }: { files: readonly FileInfo[] | undefined; of?: "report" | "person"; title?: string; empty?: ReactNode }) {
   const client = useQueryClient()
   const forget = useMutation({
     mutationFn: api.forgetFile,
-    onSuccess: () => client.invalidateQueries({ queryKey: ["files"] }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["files"] })
+      void client.invalidateQueries({ queryKey: ["person"] })
+      void client.invalidateQueries({ queryKey: ["people"] })
+    },
     onError: (e) => toast.problem(e),
   })
-  const filters = useMemo(() => fields(files ?? [], ofReport), [files, ofReport])
+  const filters = useMemo(() => fields(files ?? [], of === "report"), [files, of])
   return (
     <DataTable
-      name={ofReport ? "report-files" : "files"}
+      name={of ? `${of}-files` : "files"}
       title={title}
       rows={files}
-      columns={ofReport ? ofReportColumns : columns}
+      columns={of ? columnsOf[of] : columns}
       rowKey={(f) => f.id}
       rowName={(f) => f.name}
       text={searched}
       searchLabel="Search files"
-      views={ofReport ? undefined : views}
+      views={of ? undefined : views}
       filters={filters}
-      groupings={ofReport ? groupings.slice(0, 1) : groupings}
-      defaultGroup={ofReport ? "" : "day"}
+      groupings={of === "report" ? groupings.slice(0, 1) : groupings}
+      defaultGroup={of ? "" : "day"}
       menu={(f) => [
         { label: "Open", icon: fileKind(isWordFile(f.name)).icon, disabled: f.missing, onClick: () => void api.openFile(f.id).catch(toast.problem) },
         { label: "Show in folder", icon: FolderOpen, disabled: f.missing, onClick: () => void api.showFile(f.id).catch(toast.problem) },

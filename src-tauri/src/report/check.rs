@@ -49,7 +49,7 @@ pub struct Finding {
 }
 
 /// Questions a phone answers by itself.
-const BY_ITSELF: &[&str] =
+pub(super) const BY_ITSELF: &[&str] =
     &["start", "end", "today", "deviceid", "username", "phonenumber", "simserial", "subscriberid"];
 
 /// The findings for the submissions a report uses, about the questions it writes.

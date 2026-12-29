@@ -13,4 +13,8 @@ cells: number,
 /**
  * Files can be made. In a Word file people can write everything themselves.
  */
-ready: boolean, };
+ready: boolean, 
+/**
+ * Every submission gets its own file: it is one of a person's documents.
+ */
+perPerson: boolean, };

@@ -3,7 +3,7 @@ import * as stylex from "@stylexjs/stylex"
 import { useQuery } from "@tanstack/react-query"
 import { Link, type LinkProps, useLocation } from "@tanstack/react-router"
 import type { LucideIcon } from "lucide-react"
-import { ArrowDownToLine, ClipboardList, FileSpreadsheet, FolderClock, PanelLeft, Settings } from "lucide-react"
+import { ArrowDownToLine, ClipboardList, FileSpreadsheet, FolderClock, PanelLeft, Settings, Users } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { closePeek, peekEnter, peekLeave, toggleSidebar, useSidebar } from "@/components/sidebar-state"
@@ -19,6 +19,7 @@ import { Logo } from "./logo"
 
 export const pages = {
   reports: { to: "/", label: "Reports", icon: FileSpreadsheet, starts: ["/reports", "/new"] },
+  people: { to: "/people", label: "People", icon: Users, starts: ["/people"] },
   forms: { to: "/forms", label: "Forms", icon: ClipboardList, starts: ["/forms"] },
   files: { to: "/files", label: "Created files", icon: FolderClock, starts: ["/files"] },
   settings: { to: "/settings", label: "Settings", icon: Settings, starts: ["/settings"] },
@@ -59,6 +60,7 @@ export function Sidebar({ connection }: { connection: Connection }) {
         <nav aria-label="Main" {...stylex.props(styles.nav)}>
           <div {...stylex.props(styles.items)}>
             {page(pages.reports)}
+            {page(pages.people)}
             {page(pages.forms)}
             {page(pages.files)}
           </div>

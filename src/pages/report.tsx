@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router"
-import { CalendarClock, ClipboardList, Clock, Ellipsis, GitCompare, Grid2x2Check, ListChecks, SlidersHorizontal } from "lucide-react"
+import { CalendarClock, ClipboardList, Clock, Ellipsis, GitCompare, Grid2x2Check, ListChecks, SlidersHorizontal, Users } from "lucide-react"
 
 import { BackgroundSwitch } from "@/components/background-switch"
 import { fileKind } from "@/components/file-kind"
@@ -77,6 +77,13 @@ export function ReportPage() {
         ]}
       />
       <Panel>
+        {ready && report.perPerson && (
+          <PanelRow icon={Users} title="One file for each person" text="See who has theirs, or make it together with their other documents.">
+            <LinkButton size="sm" to="/people" search={{ form: report.formUid }}>
+              Open people
+            </LinkButton>
+          </PanelRow>
+        )}
         {ready && (
           <PanelRow icon={ListChecks} title="Check the answers" text="Finds missing answers, submissions sent twice and unusual numbers or dates, so you can correct them before the file is made.">
             <LinkButton size="sm" to="/reports/$id/check" params={{ id }}>
@@ -90,7 +97,7 @@ export function ReportPage() {
         <ProblemNotice error={files.error} />
       ) : (
         <FilesTable
-          ofReport
+          of="report"
           title="Files made from this report"
           files={files.data}
           empty={
