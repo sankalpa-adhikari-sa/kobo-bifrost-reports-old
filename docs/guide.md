@@ -1,13 +1,13 @@
 # Guide
 
-How to do things in Kobo Excel Builder. For what it is, see the [first page](../README.md).
+How to do things in Kobo Bifrost Reports. For what it is, see the [first page](../README.md).
 
 ## Make a report
 
 1. **Connect.** Choose your KoboToolbox server and paste your API token. The app has a button that opens the page where you find it.
 2. **Make a report.** Choose the form, then the Excel or Word file you fill in by hand today.
 3. **Set it up.** The app fills in the columns it recognises. For the rest, drag a question onto a cell or a blank, or click the place first and then the question. **See the result** shows the finished file before you make it.
-4. **Create Excel file** or **Create Word file.** If some answers look odd, the app says so first. New files go to `Documents/Kobo Excel Builder`. A file that is already there is never replaced.
+4. **Create Excel file** or **Create Word file.** If some answers look odd, the app says so first. New files go to `Documents/Kobo Bifrost Reports`, or to `Documents/Kobo Excel Builder` if you have that folder from before. A file that is already there is never replaced.
 
 ## What a report can also do
 

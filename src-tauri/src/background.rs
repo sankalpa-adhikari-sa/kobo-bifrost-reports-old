@@ -1,6 +1,7 @@
 //! Working on with the window closed: an icon by the clock, starting with the computer, and
 //! messages from the system.
 
+use auto_launch::{AutoLaunchBuilder, MacOSLaunchMode};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
@@ -13,6 +14,8 @@ use crate::error::{Error, Result};
 /// How the computer starts the app: without opening the window.
 pub const HIDDEN: &str = "--hidden";
 const TRAY: &str = "main";
+/// What the app was called up to version 0.1.1.
+pub const OLD_NAME: &str = "Kobo Excel Builder";
 
 pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -43,6 +46,31 @@ pub fn set(app: &AppHandle, on: bool) -> Result<()> {
     Ok(())
 }
 
+/// The computer starts the app by its name, so an entry with the old one would start it twice or not at all.
+/// `on`: it is set to start with the computer.
+pub fn forget_old_name(app: &AppHandle, on: bool) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let old = AutoLaunchBuilder::new()
+        .set_app_name(OLD_NAME)
+        // Not used for taking an entry out, but asked for.
+        .set_app_path("/")
+        .set_macos_launch_mode(MacOSLaunchMode::LaunchAgent)
+        .build();
+    // Most computers have none.
+    let Ok(old) = old else { return };
+    if !old.is_enabled().unwrap_or(false) {
+        return;
+    }
+    if let Err(e) = old.disable() {
+        log::warn!("the old name still starts with the computer: {e}");
+    }
+    if on && let Err(e) = app.autolaunch().enable() {
+        log::warn!("the app does not start with the computer: {e}");
+    }
+}
+
 /// Some Linux desktops have no place for such an icon. The app works on without it, and opening
 /// the app again brings the window back.
 pub fn show_tray(app: &AppHandle) {
@@ -61,10 +89,10 @@ pub fn show_tray(app: &AppHandle) {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Kobo Excel Builder", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Kobo Bifrost Reports", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::with_id(TRAY)
-        .tooltip("Kobo Excel Builder")
+        .tooltip("Kobo Bifrost Reports")
         .menu(&Menu::with_items(app, &[&open, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {

@@ -43,7 +43,7 @@ export function Sidebar({ connection }: { connection: Connection }) {
   return (
     <>
       <aside
-        aria-label="Kobo Excel Builder"
+        aria-label="Kobo Bifrost Reports"
         inert={!pinned && !peek}
         onPointerEnter={peekEnter}
         onPointerLeave={peekLeave}
@@ -52,7 +52,7 @@ export function Sidebar({ connection }: { connection: Connection }) {
         <div {...stylex.props(styles.top)}>
           <Logo size={26} />
           <span {...stylex.props(styles.who)}>
-            <span {...stylex.props(styles.app, styles.cut)}>Kobo Excel Builder</span>
+            <span {...stylex.props(styles.app, styles.cut)}>Kobo Bifrost Reports</span>
             <span title={`Connected to ${connection.server.replace("https://", "")} as ${connection.username}`} {...stylex.props(styles.account, styles.cut)}>
               {connection.username}
             </span>

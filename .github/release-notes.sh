@@ -12,7 +12,7 @@ if [ "${2:-}" = plain ]; then
   sed -E 's/^#+ //' <<<"$new" | sed '/./,$!d'
   exit
 fi
-repo=${GITHUB_REPOSITORY:-sankalpa-adhikari-sa/kobo_xlsx_builder}
+repo=${GITHUB_REPOSITORY:-sankalpa-adhikari-sa/kobo-bifrost-reports}
 file() { echo "[$1](https://github.com/$repo/releases/download/v$version/$1)"; }
 cat <<END
 ![An Excel file with two lists. Each column shows which question of the form goes there.](https://raw.githubusercontent.com/$repo/v$version/docs/images/set-up.webp)
@@ -22,12 +22,12 @@ $new
 
 | Your computer | File |
 | --- | --- |
-| Windows | $(file "Kobo.Excel.Builder_${version}_x64-setup.exe") |
-| Mac with an Apple chip (M1 or newer) | $(file "Kobo.Excel.Builder_${version}_aarch64.dmg") |
-| Ubuntu, Debian, Linux Mint | $(file "Kobo.Excel.Builder_${version}_amd64.deb") |
-| Fedora, openSUSE | $(file "Kobo.Excel.Builder-${version}-1.x86_64.rpm") |
-| Arch Linux, Manjaro, EndeavourOS, Omarchy | $(file "kobo-excel-builder-bin-${version}-1-x86_64.pkg.tar.zst") |
-| Another Linux | $(file "Kobo.Excel.Builder_${version}_amd64.AppImage") |
+| Windows | $(file "Kobo.Bifrost.Reports_${version}_x64-setup.exe") |
+| Mac with an Apple chip (M1 or newer) | $(file "Kobo.Bifrost.Reports_${version}_aarch64.dmg") |
+| Ubuntu, Debian, Linux Mint | $(file "Kobo.Bifrost.Reports_${version}_amd64.deb") |
+| Fedora, openSUSE | $(file "Kobo.Bifrost.Reports-${version}-1.x86_64.rpm") |
+| Arch Linux, Manjaro, EndeavourOS, Omarchy | $(file "kobo-bifrost-reports-bin-${version}-1-x86_64.pkg.tar.zst") |
+| Another Linux | $(file "Kobo.Bifrost.Reports_${version}_amd64.AppImage") |
 
 The other files are for the updates inside the app. You do not need them.
 

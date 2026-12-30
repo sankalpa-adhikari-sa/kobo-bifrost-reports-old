@@ -38,6 +38,13 @@ pub struct Scheduled {
     pub problem: Option<String>,
 }
 
+/// Where new files go until someone chooses another folder. One from the time when the app was called
+/// something else stays in use, so all files are in one place.
+fn files_folder(documents: &std::path::Path) -> std::path::PathBuf {
+    let old = documents.join(background::OLD_NAME);
+    if old.is_dir() { old } else { documents.join("Kobo Bifrost Reports") }
+}
+
 pub fn run() {
     tauri::Builder::default()
         // First, so a second start only brings the open window forward.
@@ -52,11 +59,8 @@ pub fn run() {
             let data = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&data)?;
             let documents = app.path().document_dir().or_else(|_| app.path().home_dir())?;
-            let core = Core::new(
-                db::Db::open(&data.join("data.db"))?,
-                secrets::Secrets::new(&data),
-                documents.join("Kobo Excel Builder"),
-            );
+            let core =
+                Core::new(db::Db::open(&data.join("data.db"))?, secrets::Secrets::new(&data), files_folder(&documents));
             // To try the app without Anthropic. A finished app always asks the real one.
             #[cfg(debug_assertions)]
             let core = match std::env::var("KOBO_CLAUDE_SERVER") {
@@ -71,6 +75,9 @@ pub fn run() {
             }
             // After an update the app starts as it did before, but someone is waiting for it.
             let updated = core.first_start_of(&app.package_info().version.to_string())?;
+            if updated {
+                background::forget_old_name(app.handle(), background);
+            }
             if updated || !background || !std::env::args().any(|a| a == background::HIDDEN) {
                 background::show_window(app.handle());
             }

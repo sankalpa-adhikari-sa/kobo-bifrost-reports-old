@@ -141,7 +141,7 @@ function Updates() {
           : "New versions are offered here and in the sidebar."
   return (
     <>
-      <PanelRow icon={ArrowDownToLine} tone={update.data ? "good" : "idle"} title={`Kobo Excel Builder ${version.data ?? ""}`} text={text}>
+      <PanelRow icon={ArrowDownToLine} tone={update.data ? "good" : "idle"} title={`Kobo Bifrost Reports ${version.data ?? ""}`} text={text}>
         {update.data ? (
           <UpdateButton update={update.data}>Update and restart</UpdateButton>
         ) : (

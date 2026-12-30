@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
+// The first name of the app, as in tauri.conf.json: with another one, nobody's token would be found again.
 const SERVICE: &str = "app.koboexcel.builder";
 
 /// The account of the key for Claude. The others are servers of KoboToolbox.

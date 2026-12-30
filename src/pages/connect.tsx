@@ -31,7 +31,7 @@ export function ConnectPage() {
       <div {...stylex.props(styles.about)}>
         <div {...stylex.props(styles.brand)}>
           <Logo size={26} />
-          Kobo Excel Builder
+          Kobo Bifrost Reports
         </div>
         <div {...stylex.props(styles.intro)}>
           <SamplePicture />

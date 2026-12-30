@@ -2862,10 +2862,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "kobo-excel-builder"
+name = "kobo-bifrost-reports"
 version = "0.1.0"
 dependencies = [
  "anthropic",
+ "auto-launch",
  "base64 0.22.1",
  "chrono",
  "csv",

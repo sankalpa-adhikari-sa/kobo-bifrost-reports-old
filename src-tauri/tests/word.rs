@@ -6,15 +6,15 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use docx::{docx, p, row, sum, table, text_of};
-use kobo_excel_builder_lib::docx::Template;
-use kobo_excel_builder_lib::kobo::form::FormSchema;
-use kobo_excel_builder_lib::photo::Photo;
-use kobo_excel_builder_lib::report::build::{Built, Outcome, Source, build};
-use kobo_excel_builder_lib::report::model::*;
-use kobo_excel_builder_lib::report::suggest_word::{one_person, suggest_word};
-use kobo_excel_builder_lib::report::values::records;
-use kobo_excel_builder_lib::report::word::{Ask, AskFile, asks};
-use kobo_excel_builder_lib::xlsx::Package;
+use kobo_bifrost_reports_lib::docx::Template;
+use kobo_bifrost_reports_lib::kobo::form::FormSchema;
+use kobo_bifrost_reports_lib::photo::Photo;
+use kobo_bifrost_reports_lib::report::build::{Built, Outcome, Source, build};
+use kobo_bifrost_reports_lib::report::model::*;
+use kobo_bifrost_reports_lib::report::suggest_word::{one_person, suggest_word};
+use kobo_bifrost_reports_lib::report::values::records;
+use kobo_bifrost_reports_lib::report::word::{Ask, AskFile, asks};
+use kobo_bifrost_reports_lib::xlsx::Package;
 use serde_json::{Value, json};
 
 fn schema() -> FormSchema {

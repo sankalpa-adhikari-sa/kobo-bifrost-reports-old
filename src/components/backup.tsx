@@ -32,7 +32,7 @@ export function BackupRows() {
   const make = useMutation({
     mutationFn: async () => {
       const day = new Date().toLocaleDateString("sv-SE")
-      const path = await save({ title: "Save a backup", defaultPath: `Kobo Excel Builder ${day}.kobobackup`, filters })
+      const path = await save({ title: "Save a backup", defaultPath: `Kobo Bifrost Reports ${day}.kobobackup`, filters })
       return path ? api.saveBackup(path) : null
     },
     onSuccess: (b) => b && toast.done("The backup was saved", { description: `It holds ${holds(b)}.` }),

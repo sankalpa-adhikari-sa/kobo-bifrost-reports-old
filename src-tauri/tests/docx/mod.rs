@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Read, Write};
 
-use kobo_excel_builder_lib::xlsx::dom::{Document, Element};
+use kobo_bifrost_reports_lib::xlsx::dom::{Document, Element};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 

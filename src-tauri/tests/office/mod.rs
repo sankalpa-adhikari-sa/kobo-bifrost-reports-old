@@ -1,6 +1,6 @@
 //! The made-up office form (fixtures/make.py) with other texts in its cells.
 
-use kobo_excel_builder_lib::xlsx::Package;
+use kobo_bifrost_reports_lib::xlsx::Package;
 
 const TEMPLATE: &[u8] = include_bytes!("../fixtures/office.xlsx");
 

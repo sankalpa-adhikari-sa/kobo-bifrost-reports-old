@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kobo_excel_builder_lib::core::{Core, Person, Run, Stage, TemplateSource};
-use kobo_excel_builder_lib::db::Db;
-use kobo_excel_builder_lib::error::Error;
-use kobo_excel_builder_lib::report::model::{Across, AddedColumn, CellContent, Design, Format, Link, Part, Split};
-use kobo_excel_builder_lib::schedule::{Every, Schedule};
-use kobo_excel_builder_lib::secrets::Secrets;
+use kobo_bifrost_reports_lib::core::{Core, Person, Run, Stage, TemplateSource};
+use kobo_bifrost_reports_lib::db::Db;
+use kobo_bifrost_reports_lib::error::Error;
+use kobo_bifrost_reports_lib::report::model::{Across, AddedColumn, CellContent, Design, Format, Link, Part, Split};
+use kobo_bifrost_reports_lib::schedule::{Every, Schedule};
+use kobo_bifrost_reports_lib::secrets::Secrets;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -468,7 +468,7 @@ async fn a_backup_brings_everything_back() {
     assert_eq!((shown.outcome.total, shown.sheets[0].text(7, 2)), (2, "ठीक नाम"));
 
     // Changed since: both are kept, under two names.
-    after.save_design(mine.id, &kobo_excel_builder_lib::report::model::Design { language: 5, ..design }).unwrap();
+    after.save_design(mine.id, &kobo_bifrost_reports_lib::report::model::Design { language: 5, ..design }).unwrap();
     after.correct_answer("aForm1", 2, "name", Some("नयाँ")).unwrap();
     assert_eq!(after.restore_backup(&file).unwrap().reports, ["नमुना (backup)"]);
     assert_eq!(after.submission("aForm1", 2, 0).unwrap().who, "नयाँ", "what is here wins");

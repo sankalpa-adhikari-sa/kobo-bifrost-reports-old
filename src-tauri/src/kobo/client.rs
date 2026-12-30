@@ -60,7 +60,7 @@ impl Kobo {
             http: Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(90))
-                .user_agent(concat!("kobo-excel-builder/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("kobo-bifrost-reports/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(Error::other)?,
             server: server_url(server)?,

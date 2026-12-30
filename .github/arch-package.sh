@@ -15,13 +15,13 @@ package=$(ls -- *.pkg.tar.zst)
 pacman -U --noconfirm "$package"
 pacman -Qlp "$package"
 
-if ldd /usr/bin/kobo-excel-builder | grep "not found"; then
+if ldd /usr/bin/kobo-bifrost-reports | grep "not found"; then
   echo "The package does not name everything the app needs" >&2
   exit 1
 fi
 # Still running when its time is up: it started.
 ended=0
-runuser -u builder -- dbus-run-session -- timeout 20 xvfb-run --auto-servernum kobo-excel-builder || ended=$?
+runuser -u builder -- dbus-run-session -- timeout 20 xvfb-run --auto-servernum kobo-bifrost-reports || ended=$?
 if [ "$ended" != 124 ]; then
   echo "The app ended with $ended" >&2
   exit 1

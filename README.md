@@ -2,14 +2,14 @@
   <img src="src-tauri/icons/128x128@2x.png" alt="" width="88">
 </p>
 
-<h1 align="center">Kobo Excel Builder</h1>
+<h1 align="center">Kobo Bifrost Reports</h1>
 
 <p align="center">
   KoboToolbox submissions, written into the Excel and Word files your office already uses.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sankalpa-adhikari-sa/kobo_xlsx_builder/releases/latest"><b>Download</b></a> for Windows, macOS and Linux
+  <a href="https://github.com/sankalpa-adhikari-sa/kobo-bifrost-reports/releases/latest"><b>Download</b></a> for Windows, macOS and Linux
   &nbsp;·&nbsp; <a href="docs/guide.md">Guide</a>
   &nbsp;·&nbsp; <a href="CHANGELOG.md">What is new</a>
 </p>
@@ -91,7 +91,7 @@ The [guide](docs/guide.md) says where to find each of these.
 
 ## Install
 
-Get the file for your computer from the [newest release](https://github.com/sankalpa-adhikari-sa/kobo_xlsx_builder/releases/latest):
+Get the file for your computer from the [newest release](https://github.com/sankalpa-adhikari-sa/kobo-bifrost-reports/releases/latest):
 
 | Your computer | The file that ends with |
 | --- | --- |
@@ -106,6 +106,8 @@ Windows and macOS do not know this app yet, so they show a warning the first tim
 
 - **Windows:** click **More info**, then **Run anyway**.
 - **macOS:** close the message, open **System Settings**, then **Privacy & Security**, and click **Open Anyway** next to the name of the app.
+
+Up to version 0.1.1 the app was called Kobo Excel Builder. The new one finds your reports, files and settings by itself. On Windows and macOS the old one may still be there: remove it, and on Windows leave “Delete the application data” off when it asks, because both use the same data.
 
 You also need an account on a KoboToolbox server. The app asks for its address and your API token when it starts, and has a button that opens the page where you find the token.
 

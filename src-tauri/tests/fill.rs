@@ -1,14 +1,16 @@
 //! Fills a made-up office form (fixtures/make.py) and reads it back.
 
-use kobo_excel_builder_lib::kobo::form::FormSchema;
-use kobo_excel_builder_lib::photo::Photo;
-use kobo_excel_builder_lib::report::blanks;
-use kobo_excel_builder_lib::report::build::{Built, Outcome, Source, build};
-use kobo_excel_builder_lib::report::check::{Finding, FindingKind, check};
-use kobo_excel_builder_lib::report::model::*;
-use kobo_excel_builder_lib::report::suggest::{find_layout, find_layouts, suggest_across, suggest_list, suggest_sheet};
-use kobo_excel_builder_lib::xlsx::Package;
-use kobo_excel_builder_lib::xlsx::view::{SheetView, Viewer};
+use kobo_bifrost_reports_lib::kobo::form::FormSchema;
+use kobo_bifrost_reports_lib::photo::Photo;
+use kobo_bifrost_reports_lib::report::blanks;
+use kobo_bifrost_reports_lib::report::build::{Built, Outcome, Source, build};
+use kobo_bifrost_reports_lib::report::check::{Finding, FindingKind, check};
+use kobo_bifrost_reports_lib::report::model::*;
+use kobo_bifrost_reports_lib::report::suggest::{
+    find_layout, find_layouts, suggest_across, suggest_list, suggest_sheet,
+};
+use kobo_bifrost_reports_lib::xlsx::Package;
+use kobo_bifrost_reports_lib::xlsx::view::{SheetView, Viewer};
 use serde_json::{Value, json};
 
 mod office;
@@ -640,7 +642,7 @@ fn every_file_has_its_own_columns() {
 
 /// As the page does it: what is set up after the new column moves one to the right.
 fn add_column(design: &mut Design, sheet: usize, new: AddedColumn, cells: &[(u32, CellContent)]) {
-    use kobo_excel_builder_lib::xlsx::refs::{CellRef, cell_name};
+    use kobo_bifrost_reports_lib::xlsx::refs::{CellRef, cell_name};
     let sheet = &mut design.sheets[sheet];
     let moved = |col: u32| if col >= new.col { col + 1 } else { col };
     sheet.cells = std::mem::take(&mut sheet.cells)

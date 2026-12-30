@@ -46,6 +46,12 @@ For every release:
 
 The installers are not signed with a Windows or Apple certificate, so both systems show a warning the first time the app is opened.
 
+### The old name
+
+Up to version 0.1.1 the app was called Kobo Excel Builder, and this repository `kobo_xlsx_builder`. Installed apps look for updates at that old address, and GitHub sends them here. So never make a repository with the old name.
+
+Two things keep the old name, because people would lose their reports and their token without it: `identifier` in `src-tauri/tauri.conf.json`, and `SERVICE` in `src-tauri/src/secrets.rs`.
+
 ### Arch Linux
 
 `pnpm tauri build --bundles pacman` writes a `PKGBUILD` and an archive to `src-tauri/target/release/bundle/pacman`. Run `makepkg -si` there to make and install the package. For a release, `.github/arch-package.sh` does this in a clean Arch Linux and also starts the app once.
