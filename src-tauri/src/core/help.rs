@@ -6,15 +6,15 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{Core, Progress, TemplateSource, draw, find_layout, look_at, read_template};
+use super::{Core, Progress, TemplateSource, draw, find_layouts, look_at, read_template};
 use crate::ai::{Claude, Paper, Place, Wish};
 use crate::docx::Template;
 use crate::docx::make::{Change, paragraphs, possible, with_blanks};
 use crate::error::{Error, Result};
 use crate::kobo::form::{Field, FormSchema};
 use crate::report::check::label;
-use crate::report::model::{CellContent, Design, Each, Part, WordDesign};
-use crate::report::suggest::{format_for, heading, is_serial};
+use crate::report::model::{CellContent, Design, Each, Part, SheetDesign, WordDesign};
+use crate::report::suggest::{Layout, format_for, heading, is_serial, is_wide, title_beside};
 use crate::report::suggest_word::{fill_with, unfilled};
 use crate::report::word::{Behind, behind};
 use crate::report::writing::Writing;
@@ -208,20 +208,14 @@ impl Core {
         }
         let places: Vec<Place> = columns.iter().map(|c| Place { name: c.title.clone(), near: String::new() }).collect();
         let matches = claude.match_blanks(&places, "", &schema).await?;
-        let set = design.sheets.iter().find(|s| s.name == view.name).and_then(|s| s.list.as_ref());
-        let repeat = set.and_then(|l| l.repeat.as_deref()).filter(|r| !r.is_empty());
         let mut out = Proposals { found: vec![], open: columns.len() as u32 };
         for m in matches {
-            let here = |f: &&Field| !f.name.starts_with('_') && (f.repeat.is_none() || f.repeat.as_deref() == repeat);
-            let (Some(column), Some(field)) = (
-                at(m.place).and_then(|n| columns.get(n)),
-                at(m.question).and_then(|n| schema.fields.get(n)).filter(here),
-            ) else {
-                continue;
-            };
-            let format = format_for(Some(field), view, column.row, column.last, column.col);
-            let content = CellContent { parts: vec![Part::Field { key: field.key.clone(), format }] };
-            out.add(cell_name(column.row, column.col), column.title.clone(), content);
+            let Some(column) = at(m.place).and_then(|n| columns.get(n)) else { continue };
+            let here = |f: &&Field| !f.name.starts_with('_') && (f.repeat.is_none() || f.repeat == column.repeat);
+            let Some(field) = at(m.question).and_then(|n| schema.fields.get(n)).filter(here) else { continue };
+            let format = format_for(Some(field), view, column.rows, column.cols);
+            let content = CellContent::of(vec![Part::Field { key: field.key.clone(), format }]);
+            out.add(cell_name(column.rows.0, column.cols.0), column.title.clone(), content);
         }
         Ok(out)
     }
@@ -404,25 +398,53 @@ fn near(blank: &crate::docx::Blank, design: &WordDesign, schema: &FormSchema, la
     out.join(", ")
 }
 
-/// A column of a list that nothing goes into yet.
+/// A column of a list that nothing goes into yet, or a row of one that grows to the right.
 struct Column {
     title: String,
-    row: u32,
-    last: u32,
-    col: u32,
+    /// The first of its rows and of its columns are the cell to fill, the others have old entries.
+    rows: (u32, u32),
+    cols: (u32, u32),
+    /// The repeating group its list writes the entries of.
+    repeat: Option<String>,
 }
 
 fn open_columns(view: &SheetView, design: &Design) -> Vec<Column> {
-    let Some(layout) = find_layout(view) else { return vec![] };
+    let layouts = find_layouts(view);
     let set = design.sheets.iter().find(|s| s.name == view.name);
-    let list = set.and_then(|s| s.list.as_ref());
-    let (row, last) = list.map_or((layout.row, layout.last_row), |l| (l.row, l.last_row));
-    (1..=view.columns.len() as u32)
-        .filter(|&col| !view.cell(row, col).is_some_and(|c| c.formula))
-        .filter(|&col| set.and_then(|s| s.cells.get(&cell_name(row, col))).is_none_or(|c| c.parts.is_empty()))
-        .map(|col| Column { title: heading(view, &layout, col), row, last, col })
-        .filter(|c| !c.title.is_empty() && !is_serial(&c.title))
-        .collect()
+    let lists = set.map(SheetDesign::in_order).unwrap_or_default();
+    // Each list with the headings above it; without any list the first table is meant.
+    let over = |row: u32| layouts.iter().rfind(|l| l.header.1 < row);
+    let tables: Vec<(&Layout, u32, u32, Option<String>)> = match lists.is_empty() {
+        true => layouts.first().map(|l| (l, l.row, l.last_row, None)).into_iter().collect(),
+        false => {
+            let down = lists.iter().filter(|l| l.across.is_none());
+            down.filter_map(|l| Some((over(l.row)?, l.row, l.last_row, l.repeat.clone()))).collect()
+        }
+    };
+    let is_open = |row: u32, col: u32| {
+        !view.cell(row, col).is_some_and(|c| c.formula)
+            && set.and_then(|s| s.cells.get(&cell_name(row, col))).is_none_or(|c| c.parts.is_empty())
+    };
+    let mut columns: Vec<Column> = Vec::new();
+    for (layout, row, last, repeat) in tables {
+        columns.extend((1..=view.columns.len() as u32).filter(|&col| is_open(row, col)).map(|col| Column {
+            title: heading(view, layout, col),
+            rows: (row, last),
+            cols: (col, col),
+            repeat: repeat.clone(),
+        }));
+    }
+    for (list, across) in lists.iter().filter_map(|l| Some((l, l.across?))) {
+        let rows = (list.row..=list.last_row).filter(|&r| is_open(r, across.col) && !is_wide(view, r, across.col));
+        columns.extend(rows.map(|r| Column {
+            title: title_beside(view, r, across.col),
+            rows: (r, r),
+            cols: (across.col, across.last_col),
+            repeat: list.repeat.clone(),
+        }));
+    }
+    columns.retain(|c| !c.title.is_empty() && !is_serial(&c.title));
+    columns
 }
 
 fn open_paper(path: &str) -> Result<Paper> {

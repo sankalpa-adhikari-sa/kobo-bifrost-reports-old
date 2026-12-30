@@ -91,9 +91,13 @@ export const api = {
   addShared: (path: string, name: string, forms: Record<string, string>, onProgress?: OnProgress) =>
     invoke<number>("add_shared", { path, name, forms, progress: channel(onProgress) }),
   deleteReport: (id: number) => invoke<void>("delete_report", { id }),
-  suggestSheet: (id: number, sheet: string) => invoke<SheetDesign>("suggest_sheet", { id, sheet }),
-  suggestFormat: (id: number, sheet: string, rows: [number, number], col: number, formUid: string, key: string) =>
-    invoke<Format>("suggest_format", { id, sheet, rows, col, formUid, key }),
+  /** `row`: only the list that starts there. */
+  suggestSheet: (id: number, sheet: string, row: number | null = null) => invoke<SheetDesign>("suggest_sheet", { id, sheet, row }),
+  /** A list that grows to the right. `row`: any of its rows. `col`: where its entries start; else beside the titles. */
+  suggestAcross: (id: number, sheet: string, row: number, col: number | null) => invoke<SheetDesign>("suggest_across", { id, sheet, row, col }),
+  /** Going by the old entries in these rows and columns. */
+  suggestFormat: (id: number, sheet: string, rows: [number, number], cols: [number, number], formUid: string, key: string) =>
+    invoke<Format>("suggest_format", { id, sheet, rows, cols, formUid, key }),
   /** `checked`: go on although some answers look odd. */
   runReport: (id: number, how: { saved: boolean; checked: boolean }, onProgress?: OnProgress) =>
     invoke<RunResult>("run_report", { id, ...how, progress: channel(onProgress) }),

@@ -27,7 +27,7 @@ use crate::report::build::{Built, Outcome, Source, build, photos_in, safe_file_n
 use crate::report::check::{Finding, FindingKind, Names, check, label, mark};
 use crate::report::columns;
 use crate::report::model::{Auto, DateStyle, Design, Format, Part, SheetDesign, Split};
-use crate::report::suggest::{Layout, find_layout, format_for, suggest_sheet};
+use crate::report::suggest::{Layout, find_layouts, format_for, suggest_across, suggest_list, suggest_sheet};
 use crate::report::suggest_word::{one_person, suggest_word};
 use crate::report::values::{Record, correct, find_photo, parse_date, records, write_answer};
 use crate::report::word::{Ask, AskFile, asks};
@@ -238,8 +238,8 @@ pub struct Report {
     pub info: ReportInfo,
     pub design: Design,
     pub sheets: Vec<SheetView>,
-    /// Where the list of each sheet seems to be, in the order of `sheets`.
-    pub layouts: Vec<Option<Layout>>,
+    /// The tables each sheet seems to have, in the order of `sheets`.
+    pub layouts: Vec<Vec<Layout>>,
     /// The template, when it is a Word file.
     pub word: Option<WordView>,
 }
@@ -249,8 +249,8 @@ pub struct Report {
 #[ts(export)]
 pub struct Sheets {
     pub sheets: Vec<SheetView>,
-    /// Where the list of each seems to be, in the same order.
-    pub layouts: Vec<Option<Layout>>,
+    /// The tables each seems to have, in the same order.
+    pub layouts: Vec<Vec<Layout>>,
 }
 
 /// What only a person can write into a Word report.
@@ -1010,8 +1010,29 @@ impl Core {
         self.db().delete_report(id)
     }
 
-    /// The first guess for one more sheet of a report.
-    pub fn suggest(&self, id: i64, sheet: &str) -> Result<SheetDesign> {
+    /// The first guess for one more sheet of a report. `row`: only for the list that starts there.
+    pub fn suggest(&self, id: i64, sheet: &str, row: Option<u32>) -> Result<SheetDesign> {
+        self.guess(id, sheet, |view, schema| match row {
+            None => suggest_sheet(view, schema),
+            Some(row) => match find_layouts(view).iter().find(|l| l.row == row) {
+                Some(layout) => suggest_list(view, layout, schema),
+                None => SheetDesign { name: sheet.to_owned(), ..Default::default() },
+            },
+        })
+    }
+
+    /// The same for a list that grows to the right. `row`: any of its rows. `col`: its column, when
+    /// someone chose one.
+    pub fn suggest_across(&self, id: i64, sheet: &str, row: u32, col: Option<u32>) -> Result<SheetDesign> {
+        self.guess(id, sheet, |view, schema| suggest_across(view, row, col, schema))
+    }
+
+    fn guess(
+        &self,
+        id: i64,
+        sheet: &str,
+        guess: impl FnOnce(&SheetView, &FormSchema) -> SheetDesign,
+    ) -> Result<SheetDesign> {
         let report = self.report(id)?;
         let view = report
             .sheets
@@ -1021,22 +1042,22 @@ impl Core {
         let schema = self.db().schema(&report.info.form_uid)?.unwrap_or_default();
         let set = report.design.sheets.iter().find(|s| s.name == sheet);
         let added = set.map(|s| s.added.clone()).unwrap_or_default();
-        Ok(SheetDesign { added, ..suggest_sheet(view, &schema) })
+        Ok(SheetDesign { added, ..guess(view, &schema) })
     }
 
-    /// How an answer would best be written in a column, by what stands there in the template.
+    /// How an answer would best be written, by what stands in these rows and columns of the template.
     pub fn suggest_format(
         &self,
         id: i64,
         sheet: &str,
         rows: (u32, u32),
-        col: u32,
+        cols: (u32, u32),
         field: (&str, &str),
     ) -> Result<Format> {
         let report = self.report(id)?;
         let Some(view) = report.sheets.iter().find(|s| s.name == sheet) else { return Ok(Format::default()) };
         let schema = self.db().schema(field.0)?.unwrap_or_default();
-        Ok(format_for(schema.field(field.1), view, rows.0, rows.1, col))
+        Ok(format_for(schema.field(field.1), view, rows, cols))
     }
 
     // ---- what people write themselves ----
@@ -1658,7 +1679,7 @@ fn draw(template: &[u8], design: &Design) -> Result<Sheets> {
     }
     columns::add(&mut package, design)?;
     let sheets = Viewer::new(&package)?.sheets(&package)?;
-    Ok(Sheets { layouts: sheets.iter().map(find_layout).collect(), sheets })
+    Ok(Sheets { layouts: sheets.iter().map(find_layouts).collect(), sheets })
 }
 
 /// A design for the blanks of a Word file cannot fill an Excel file, nor the other way round.

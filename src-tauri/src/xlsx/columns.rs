@@ -213,8 +213,8 @@ impl Moves for Columns {
         });
     }
 
-    fn col_under(&self, col: u32) -> u32 {
-        self.near(col)
+    fn corner(&self, _: (u32, u32), (row, col): (u32, u32)) -> (u32, u32) {
+        (row, self.near(col))
     }
 }
 
@@ -289,8 +289,8 @@ impl Grid {
     }
 
     /// Those of the columns that something which stays cannot do without: a formula that uses one
-    /// by itself, a chart, a note. `except`: a row that is written anew.
-    pub fn needed(&self, package: &Package, gone: &BTreeSet<u32>, except: Option<u32>) -> Result<BTreeSet<u32>> {
+    /// by itself, a chart, a note. `except`: rows that are written anew.
+    pub fn needed(&self, package: &Package, gone: &BTreeSet<u32>, except: &[u32]) -> Result<BTreeSet<u32>> {
         let columns = Columns::Gone(gone.clone());
         let mut needed = BTreeSet::new();
         let mut formulas: Vec<String> = Vec::new();
@@ -303,7 +303,7 @@ impl Grid {
             });
             formulas.push(formula);
         };
-        for (r, row) in self.rows.iter().filter(|(r, _)| Some(**r) != except) {
+        for (r, row) in self.rows.iter().filter(|(r, _)| !except.contains(r)) {
             for cell in row.elements() {
                 let at = cell.attr("r").and_then(CellRef::parse);
                 if let (Some(at), Some(f)) = (at, cell.child("f"))

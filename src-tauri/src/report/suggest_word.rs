@@ -373,7 +373,7 @@ fn any(text: &str, words: &[&str]) -> bool {
 }
 
 fn single(key: &str, format: Format) -> CellContent {
-    CellContent { parts: vec![Piece::Field { key: key.into(), format }] }
+    CellContent::of(vec![Piece::Field { key: key.into(), format }])
 }
 
 impl<'a> Finder<'a> {
@@ -465,7 +465,7 @@ impl<'a> Finder<'a> {
             return Some(PartDesign { each: Each::Submission, ..Default::default() });
         }
         let value =
-            |f: &Field| PartDesign { each: Each::Value { key: f.key.clone() }, most_first: true, at_most: None };
+            |f: &Field| PartDesign { each: Each::Value { key: f.key.clone() }, most_first: true, ..Default::default() };
         if blanks.iter().any(|b| is_program(&title(b))) {
             return self.program().map(value);
         }
@@ -512,7 +512,7 @@ impl<'a> Finder<'a> {
         let formula = blank.sum.clone().or_else(|| same.map(|name| format!("[{name}]")))?;
         let words = written_out.map(|_| self.writing.words_for(&blank.name));
         let format = Format { write_as: words.unwrap_or(self.writing.money), ..self.writing.plain() };
-        Some(CellContent { parts: vec![Piece::Sum { formula, format }] })
+        Some(CellContent::of(vec![Piece::Sum { formula, format }]))
     }
 
     fn content(&self, blank: &Blank, each: Option<&Each>) -> Option<CellContent> {
@@ -524,9 +524,8 @@ impl<'a> Finder<'a> {
         let name = blank.name.as_str();
         let title = format!("{name} {}", blank.column);
         let digits = self.writing.digits;
-        let auto = |what| {
-            Some(CellContent { parts: vec![Piece::Auto { what, format: Format { digits, ..Default::default() } }] })
-        };
+        let auto =
+            |what| Some(CellContent::of(vec![Piece::Auto { what, format: Format { digits, ..Default::default() } }]));
         // Several answers: every different one, "A, B and C".
         let plain = self.writing.plain();
         let all = Format { pick: Pick::All, last_separator: self.writing.and.clone(), ..plain.clone() };
@@ -562,12 +561,10 @@ impl<'a> Finder<'a> {
             return self.asked(name).map(|f| single(&f.key, usual()));
         }
         if any(name, TODAY) {
-            return Some(CellContent {
-                parts: vec![Piece::Auto {
-                    what: Auto::Today,
-                    format: Format { date: style, digits, ..Default::default() },
-                }],
-            });
+            return Some(CellContent::of(vec![Piece::Auto {
+                what: Auto::Today,
+                format: Format { date: style, digits, ..Default::default() },
+            }]));
         }
         if self.period && any(name, START) {
             return day(style, Pick::Smallest);
@@ -662,7 +659,7 @@ impl<'a> Finder<'a> {
             }
             parts.push(Piece::Field { key: f.key.clone(), format: format.clone() });
         }
-        Some(CellContent { parts })
+        Some(CellContent::of(parts))
     }
 }
 

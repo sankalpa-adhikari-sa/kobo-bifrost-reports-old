@@ -209,8 +209,13 @@ pub fn delete_report(core: App, id: i64) -> Result<()> {
 }
 
 #[tauri::command(async)]
-pub fn suggest_sheet(core: App, id: i64, sheet: String) -> Result<SheetDesign> {
-    core.suggest(id, &sheet)
+pub fn suggest_sheet(core: App, id: i64, sheet: String, row: Option<u32>) -> Result<SheetDesign> {
+    core.suggest(id, &sheet, row)
+}
+
+#[tauri::command(async)]
+pub fn suggest_across(core: App, id: i64, sheet: String, row: u32, col: Option<u32>) -> Result<SheetDesign> {
+    core.suggest_across(id, &sheet, row, col)
 }
 
 #[tauri::command(async)]
@@ -219,11 +224,11 @@ pub fn suggest_format(
     id: i64,
     sheet: String,
     rows: (u32, u32),
-    col: u32,
+    cols: (u32, u32),
     form_uid: String,
     key: String,
 ) -> Result<Format> {
-    core.suggest_format(id, &sheet, rows, col, (&form_uid, &key))
+    core.suggest_format(id, &sheet, rows, cols, (&form_uid, &key))
 }
 
 #[tauri::command]

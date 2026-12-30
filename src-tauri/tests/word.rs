@@ -223,7 +223,7 @@ fn one_letter_for_everyone_with_its_sums() {
     design.split = Split::PerSubmission;
     let sum = |formula: &str, write_as| {
         let format = Format { write_as, digits: Digits::Nepali, ..Default::default() };
-        CellContent { parts: vec![Part::Sum { formula: formula.into(), format }] }
+        CellContent::of(vec![Part::Sum { formula: formula.into(), format }])
     };
     let w = word(&mut design);
     w.blanks.insert("अनुदान".into(), sum("[कुल लागत] * 50%", WriteAs::Money));
@@ -396,4 +396,37 @@ fn a_letter_is_set_up_by_its_template() {
     let text = made.text(0);
     assert!(text.contains("मिति २०८३/०९/१४") && text.contains("खर्च १,३२,९५७.०० "), "as a Nepali file has it: {text}");
     assert!(text.contains("(एक लाख बत्तीस हजार नौ सय सन्ताउन्न रुपैया) को ५०% ले ६६,४७८.५०"), "{text}");
+}
+
+#[test]
+fn every_table_has_conditions_of_its_own() {
+    let schema = FormSchema::from_content(&json!({"translations": [null], "survey": [
+        {"type": "text", "name": "client", "label": ["Name of the client"]},
+        {"type": "text", "name": "village", "label": ["Village"]},
+        {"type": "integer", "name": "score", "label": ["Score"]},
+    ]}));
+    let one =
+        |id: i64, client: &str, score: u32| json!({"_id": id, "client": client, "village": "Reedham", "score": score});
+    let all = vec![one(1, "Rosa", 80), one(2, "Omar", 30), one(3, "Mei", 60)];
+    let list = |title: &str| {
+        let rows: String = ["1", "2"].iter().map(|i| row(&[i, "[Name of the client]", "[Village]"])).collect();
+        p(title) + &table(&(row(&["No.", "Client", "Village"]) + &rows))
+    };
+    let template = docx(&[list("Suitable"), list("Not suitable"), p("Made by")].concat());
+    let mut word = suggest_word(&Template::open(&template).unwrap(), &schema, &records(&schema, &all), false);
+    let ids: Vec<String> = word.parts.keys().cloned().collect();
+    assert_eq!(ids, ["Name of the client", "Name of the client#2"]);
+    let score = |op, value: &str| vec![Filter { key: "score".into(), op, value: value.into() }];
+    word.parts.get_mut(&ids[0]).unwrap().filters = score(FilterOp::AtLeast, "50");
+    word.parts.get_mut(&ids[1]).unwrap().filters = score(FilterOp::AtMost, "49");
+    let mut design = Design { word: Some(word), ..Default::default() };
+    let made = make_for(&template, &design, schema.clone(), all.clone(), false);
+    let expected = "Suitable\nNo.|Client|Village\n1|Rosa|Reedham\n2|Mei|Reedham\n\
+                    Not suitable\nNo.|Client|Village\n1|Omar|Reedham\nMade by\n";
+    assert_eq!((made.text(0).as_str(), made.outcome.used), (expected, 3));
+
+    // Nobody is left for the second table: its headings stay.
+    design.word.as_mut().unwrap().filters = score(FilterOp::AtLeast, "50");
+    let made = make_for(&template, &design, schema, all, false);
+    assert!(made.text(0).ends_with("Not suitable\nNo.|Client|Village\nMade by\n"), "{}", made.text(0));
 }

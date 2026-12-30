@@ -18,7 +18,7 @@ import { colors, font, space } from "@/styles/tokens.stylex"
 
 import { useEditor, useWord } from "./context"
 import { PartsEditor } from "./parts-editor"
-import { Options, RowInput, RuleOptions } from "./rules"
+import { FilterOption, NumberInput, Options, RuleOptions } from "./rules"
 import { repeatText } from "./word-marks"
 
 export function BlankPanel() {
@@ -66,7 +66,7 @@ function BlankSettings({ blank }: { blank: BlankView }) {
             </Button>
           }
         >
-          {repeatText(around, partDesign(view, word, around.id), catalog)}.
+          {repeatText(around, partDesign(view, word, around.id), catalog, design.language)}.
         </Notice>
       )}
       {blank.picture ? (
@@ -115,7 +115,7 @@ function PartSettings({ part }: { part: PartView }) {
   const { view, word } = useWord()
   const design = partDesign(view, word, part.id)
   const { each } = design
-  const set = (next: Partial<PartDesign>) => change((d) => setPart(d, part.id, { ...design, ...next }))
+  const set = (next: Partial<PartDesign>, tag?: string) => change((d) => setPart(d, part.id, { ...design, ...next }), tag && `${part.id}-${tag}`)
   const repeats = catalog.groups.filter((g) => g.kind === "repeat").flatMap((g) => (g.questions[0]?.field.repeat ? [{ value: `entry:${g.questions[0].field.repeat}`, label: `Every entry of “${g.title}”` }] : []))
   const photos = !part.rows && view.blanks.some((b) => b.part === part.id && b.picture)
   const what = part.rows ? "rows" : "parts"
@@ -151,9 +151,14 @@ function PartSettings({ part }: { part: PartView }) {
           <Checkbox label="Start with the one that most submissions have" checked={design.mostFirst} onChange={(mostFirst) => set({ mostFirst })} />
         </>
       )}
+      {each.kind !== "written" && each.kind !== "asIs" && (
+        <Options>
+          <FilterOption filters={design.filters} all="All submissions of the file are in it." onChange={(filters, tag) => set({ filters }, tag)} />
+        </Options>
+      )}
       {photos && each.kind !== "asIs" && (
         <Field label="Photos to begin with" help="Before the file is made you see all photos and choose which ones go into it.">
-          <RowInput value={design.atMost} empty="All of them" onChange={(atMost) => set({ atMost })} />
+          <NumberInput value={design.atMost} empty="All of them" onChange={(atMost) => set({ atMost })} />
         </Field>
       )}
     </div>

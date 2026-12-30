@@ -47,10 +47,13 @@ export function columnName(col: number): string {
   return name
 }
 
+/** A → 1, aa → 27. Not a number for anything else. */
+export const columnNumber = (name: string): number => (/^[a-z]{1,3}$/i.test(name) ? [...name.toUpperCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) : Number.NaN)
+
 export const cellName = (row: number, col: number) => `${columnName(col)}${row}`
 
 export function parseCell(name: string): { row: number; col: number } {
   const match = /^([A-Z]+)(\d+)$/.exec(name)
   if (!match?.[1]) return { row: 1, col: 1 }
-  return { row: Number(match[2]), col: [...match[1]].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) }
+  return { row: Number(match[2]), col: columnNumber(match[1]) }
 }

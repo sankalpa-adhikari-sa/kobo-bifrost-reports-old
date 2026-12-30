@@ -14,7 +14,7 @@ use crate::report::model::Design;
 use crate::schedule::Schedule;
 
 /// Raised when an older app could no longer read the file.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 /// More than anyone's reports: a small file could unpack to more than the memory holds.
 const LARGEST: u64 = 1024 * 1024 * 1024;
 

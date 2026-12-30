@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use kobo_excel_builder_lib::core::{Core, Person, Run, Stage, TemplateSource};
 use kobo_excel_builder_lib::db::Db;
 use kobo_excel_builder_lib::error::Error;
-use kobo_excel_builder_lib::report::model::{AddedColumn, CellContent, Format, Link, Part, Split};
+use kobo_excel_builder_lib::report::model::{Across, AddedColumn, CellContent, Format, Link, Part, Split};
 use kobo_excel_builder_lib::schedule::{Every, Schedule};
 use kobo_excel_builder_lib::secrets::Secrets;
 use serde_json::{Value, json};
@@ -142,7 +142,7 @@ fn with_photo(mut row: Value, address: &str, name: &str) -> Value {
 }
 
 fn field(key: &str, format: Format) -> CellContent {
-    CellContent { parts: vec![Part::Field { key: key.into(), format }] }
+    CellContent::of(vec![Part::Field { key: key.into(), format }])
 }
 
 fn app(dir: &std::path::Path) -> Core {
@@ -306,19 +306,24 @@ async fn an_added_column_is_part_of_the_setup() {
     let before = app.report(id).unwrap();
     let mut design = before.design.clone();
     design.sheets[0].added = vec![AddedColumn { col: 10, like_next: false }];
-    let heading = CellContent { parts: vec![Part::Text { text: "थप".into() }] };
+    let heading = CellContent::of(vec![Part::Text { text: "थप".into() }]);
     design.sheets[0].cells.extend([("J5".into(), heading), ("J7".into(), field("budget", Format::default()))]);
 
     // It is drawn before it is saved, with the title over it too.
     let drawn = app.sheets(id, &design).unwrap();
     assert_eq!((drawn.sheets[0].columns.len(), drawn.sheets[0].text(5, 10)), (10, "थप"));
-    assert_eq!((drawn.sheets[0].cell(1, 1).unwrap().span, drawn.layouts[0]), (Some((10, 1)), before.layouts[0]));
+    assert_eq!((drawn.sheets[0].cell(1, 1).unwrap().span, &drawn.layouts[0]), (Some((10, 1)), &before.layouts[0]));
     assert_eq!(app.report(id).unwrap().sheets[0].columns.len(), 9);
 
     app.save_design(id, &design).unwrap();
     assert_eq!(app.report(id).unwrap().sheets[0].columns.len(), 10);
     // A guess for the whole sheet keeps it. A copy and a shared report have it as well.
-    assert_eq!(app.suggest(id, &design.sheets[0].name).unwrap().added, design.sheets[0].added);
+    assert_eq!(app.suggest(id, &design.sheets[0].name, None).unwrap().added, design.sheets[0].added);
+    // A list that grows to the right, beside the title of its row and written like the old entries.
+    let right = app.suggest_across(id, "Right", 5, None).unwrap();
+    let across = Across { col: 2, last_col: 3, ..Default::default() };
+    assert_eq!((right.lists[0].row, right.lists[0].last_row, right.lists[0].across), (3, 7, Some(across)));
+    assert!(app.suggest_format(id, "Right", (5, 5), (2, 3), ("aForm1", "photo")).is_ok_and(|f| !f.photo));
     let shared = dir.path().join("x.koboreport");
     app.share_report(id, &shared).unwrap();
     let forms = HashMap::from([("aForm1".to_owned(), "aForm1".to_owned())]);

@@ -16,12 +16,13 @@ import { space } from "@/styles/tokens.stylex"
 import { type SheetEditor, useSheet } from "./context"
 
 /** Whether a cell belongs to one column of the list: a heading or an entry, not a title over it. */
-export function isInColumn({ view, layout, sheet }: SheetEditor, row: number, col: number): boolean {
-  const from = sheet.list?.row ?? layout?.row
-  const to = sheet.list?.lastRow ?? layout?.lastRow
+export function isInColumn({ view, table, list }: SheetEditor, row: number, col: number): boolean {
+  if (list?.across) return false
+  const from = list?.row ?? table?.row
+  const to = list?.lastRow ?? table?.lastRow
   if (!from || !to) return false
-  const inHeader = !!layout && row >= layout.header[0] && row <= layout.header[1]
-  const [first, last] = columnAt(view, sheet.list, col)
+  const inHeader = !!table && row >= table.header[0] && row <= table.header[1]
+  const [first, last] = columnAt(view, list, col)
   return (inHeader || (row >= from && row <= to)) && (cellAt(view, row, col)?.span?.[0] ?? 1) <= last - first + 1
 }
 
@@ -41,7 +42,7 @@ export function ColumnTools({ title }: { title: string }) {
           Remove this column
         </Button>
       )}
-      <Dialog open={adding} onClose={() => setAdding(false)} title="Add a column" description="It gets the lines, the font and the width of the column beside it. Your Excel file itself stays as it is.">
+      <Dialog open={adding} onClose={() => setAdding(false)} title="Add a column" description={`It gets the lines, the font and the width of the column beside it${sheet.lists.length > 1 ? ", in all lists of this sheet" : ""}. Your Excel file itself stays as it is.`}>
         {adding && <AddColumn col={col} beside={title || `column ${columnName(col)}`} onDone={() => setAdding(false)} />}
       </Dialog>
     </div>
@@ -49,7 +50,7 @@ export function ColumnTools({ title }: { title: string }) {
 }
 
 function AddColumn({ col, beside, onDone }: { col: number; beside: string; onDone: () => void }) {
-  const { view, layout, sheet, addColumn } = useSheet()
+  const { view, table, list, addColumn } = useSheet()
   const [heading, setHeading] = useState("")
   const [side, setSide] = useState<"before" | "after">("after")
   const name = beside.length > 40 ? `${beside.slice(0, 40).trimEnd()}…` : beside
@@ -62,7 +63,7 @@ function AddColumn({ col, beside, onDone }: { col: number; beside: string; onDon
         add.mutate()
       }}
     >
-      {headingRow(view, layout, columnAt(view, sheet.list, col)) !== null && (
+      {headingRow(view, table, columnAt(view, list, col)) !== null && (
         <Field label="Heading">
           <Input autoFocus value={heading} onValueChange={setHeading} />
         </Field>

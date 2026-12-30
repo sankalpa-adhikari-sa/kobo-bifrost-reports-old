@@ -1,10 +1,12 @@
 // Changes to a design, each giving a new one. The rules of what a cell stands for match
 // `build` on the Rust side (src-tauri/src/report/build.rs).
+import type { Across } from "./bindings/Across"
 import type { Ask } from "./bindings/Ask"
 import type { Auto } from "./bindings/Auto"
 import type { BlankView } from "./bindings/BlankView"
 import type { CellContent } from "./bindings/CellContent"
 import type { Design } from "./bindings/Design"
+import type { Filter } from "./bindings/Filter"
 import type { Format } from "./bindings/Format"
 import type { Layout } from "./bindings/Layout"
 import type { ListDesign } from "./bindings/ListDesign"
@@ -16,7 +18,7 @@ import type { Split } from "./bindings/Split"
 import type { WordDesign } from "./bindings/WordDesign"
 import type { WordView } from "./bindings/WordView"
 import type { WriteAs } from "./bindings/WriteAs"
-import { cellName, parseCell } from "./format"
+import { cellName, columnName, parseCell } from "./format"
 import type { Question } from "./questions"
 
 export const plainFormat: Format = {
@@ -37,7 +39,7 @@ export const plainFormat: Format = {
 }
 
 export const autoNames: Record<Auto, { label: string; hint: string }> = {
-  rowNumber: { label: "Row number", hint: "1, 2, 3… down the list" },
+  rowNumber: { label: "Row number", hint: "1, 2, 3… for the entries" },
   numberInGroup: { label: "Number in the group", hint: "Starts again at 1 in every group" },
   groupNumber: { label: "Group number", hint: "1, 2, 3… for the groups" },
   groupLetter: { label: "Nepali group letter", hint: "क, ख, ग… for the groups" },
@@ -72,21 +74,83 @@ const ofNepal: readonly string[] = ["bs", "bsFull", "bsLong", "bsMonth", "bsYear
 /** The choices people have: elsewhere those of Nepal only where one is set already. */
 export const forCountry = <T extends { value: string }>(options: readonly T[], nepal: boolean, now: string): T[] => options.filter((o) => nepal || o.value === now || !ofNepal.includes(o.value))
 
-/** What a row of the template turns into. */
+/** What a cell of the template turns into. */
 export type Zone = "list" | "old" | "head" | "foot" | "fixed"
 
-export function zoneOf(list: ListDesign | null | undefined, row: number): Zone {
-  if (!list) return "fixed"
-  if (row === list.row) return "list"
-  if (row > list.row && row <= list.lastRow) return "old"
-  const { headRow, footRow } = list.group ?? {}
-  if (headRow && row >= headRow && row < list.row) return "head"
-  if (footRow && row > list.lastRow && row <= footRow) return "foot"
+const isBetween = (n: number, from: number, to: number) => n >= from && n <= to
+
+export const zoneOf = (lists: readonly ListDesign[], row: number, col: number): Zone => lists.map((l) => zoneIn(l, row, col)).find((zone) => zone !== "fixed") ?? "fixed"
+
+function zoneIn({ row: from, lastRow: to, across, group }: ListDesign, row: number, col: number): Zone {
+  if (across && !isBetween(row, from, to)) return "fixed"
+  // A list that grows to the right has columns where the others have rows.
+  const at = across ? col : row
+  const [first, last] = across ? [across.col, across.lastCol] : [from, to]
+  const [head, foot] = !group ? [] : across ? [across.headCol, across.footCol] : [group.headRow, group.footRow]
+  if (at === first) return "list"
+  if (at > first && at <= last) return "old"
+  if (head && at >= head && at < first) return "head"
+  if (foot && at > last && at <= foot) return "foot"
   return "fixed"
 }
 
+/** What a whole row turns into. The rows of a list that grows to the right are only marked as its own. */
+export const rowZone = (lists: readonly ListDesign[], row: number): Zone =>
+  lists.map((l): Zone => (!l.across ? zoneIn(l, row, 0) : isBetween(row, l.row, l.lastRow) ? "head" : "fixed")).find((zone) => zone !== "fixed") ?? "fixed"
+
+/** What a column turns into in the rows of a list. */
+export const columnZone = (list: ListDesign | null, col: number): Zone => (list?.across ? zoneIn(list, list.row, col) : "fixed")
+
+/** The list that writes a cell for every entry. */
+export const listWith = (lists: readonly ListDesign[], row: number, col: number): ListDesign | undefined => lists.find((l) => zoneIn(l, row, col) === "list")
+
+/** "row 7", or "column C, rows 3 to 9". */
+export function placeOf({ row, lastRow, across }: ListDesign): string {
+  if (!across) return `row ${row}`
+  return `column ${columnName(across.col)}, ${row === lastRow ? `row ${row}` : `rows ${row} to ${lastRow}`}`
+}
+
+/** The rows of a list in the file, with the heading and the subtotal of its groups. */
+export const blockOf = ({ row, lastRow, across, group }: ListDesign): [number, number] => (across ? [row, lastRow] : [group?.headRow ?? row, group?.footRow ?? lastRow])
+
+/** Between which rows a list can grow without getting into another one. */
+export function roomFor(lists: readonly ListDesign[], list: ListDesign): [number, number] {
+  const others = lists.filter((l) => l.row !== list.row).map(blockOf)
+  return [Math.max(0, ...others.map(([, to]) => to).filter((to) => to < list.row)) + 1, Math.min(1_000_001, ...others.map(([from]) => from).filter((from) => from > list.row)) - 1]
+}
+
+export const isFree = (lists: readonly ListDesign[], from: number, to: number) => lists.map(blockOf).every(([a, b]) => to < a || from > b)
+
+/** The list a row belongs to, or the one closest to it. */
+export function nearestList(lists: readonly ListDesign[], row: number | null): ListDesign | null {
+  if (row === null) return lists[0] ?? null
+  const distance = (l: ListDesign) => {
+    const [from, to] = blockOf(l)
+    return Math.max(from - row, row - to, 0)
+  }
+  return lists.toSorted((a, b) => distance(a) - distance(b))[0] ?? null
+}
+
+/** The table of the file that a list fills: the one right above it. Null when it has no headings of its own there. */
+export function tableOf(lists: readonly ListDesign[], tables: readonly Layout[], list: ListDesign): Layout | null {
+  const table = list.across ? undefined : tables.findLast((t) => t.header[1] < list.row)
+  return table && !lists.some((l) => l.row < list.row && blockOf(l)[1] > table.header[1]) ? table : null
+}
+
+/** The tables that no list fills yet. */
+export function openTables({ lists, cells }: SheetDesign, tables: readonly Layout[]): Layout[] {
+  const taken = new Set(lists.map((l) => tableOf(lists, tables, l)))
+  // Someone who filled single cells of it does not want a list there.
+  const single = Object.keys(cells).map((c) => parseCell(c).row)
+  return tables.filter((t) => !taken.has(t) && isFree(lists, t.row, t.lastRow) && !single.some((row) => row >= t.row && row <= t.lastRow))
+}
+
+/** Whether a list can start in a row besides those of the open tables: not in another list, nor in the headings of a table. */
+export const canStart = (sheet: SheetDesign, tables: readonly Layout[], row: number) =>
+  isFree(sheet.lists, row, row) && !tables.some((t) => row >= t.header[0] && row <= t.header[1]) && !openTables(sheet, tables).some((t) => row >= t.row && row <= t.lastRow)
+
 export const sheetIn = (design: Design, name: string): SheetDesign =>
-  design.sheets.find((s) => s.name === name) ?? { name, list: null, cells: {}, added: [] }
+  design.sheets.find((s) => s.name === name) ?? { name, lists: [], cells: {}, added: [] }
 
 export function changeSheet(design: Design, name: string, change: (sheet: SheetDesign) => SheetDesign): Design {
   const next = change(sheetIn(design, name))
@@ -106,9 +170,13 @@ export function setCell(design: Design, sheet: string, cell: string, content: Ce
   })
 }
 
+/** The same for what goes into it; what it is about stays. */
+export const setParts = (design: Design, sheet: string, cell: string, parts: Part[]): Design => setCell(design, sheet, cell, { ...sheetIn(design, sheet).cells[cell], parts })
+
 export const listAt = (row: number, lastRow = row): ListDesign => ({
   row,
   lastRow: Math.max(row, lastRow),
+  across: null,
   group: null,
   repeat: null,
   filters: [],
@@ -117,6 +185,9 @@ export const listAt = (row: number, lastRow = row): ListDesign => ({
   growRows: true,
   skipUnasked: false,
 })
+
+/** One that grows to the right: these rows, with the entries from a column on. */
+export const listAcross = (row: number, lastRow: number, col: number, lastCol = col): ListDesign => ({ ...listAt(row, lastRow), across: { col, lastCol, headCol: null, footCol: null } })
 
 /** The cell shown at a place: the first cell of a merged area for any cell inside it. */
 export function anchorOf(view: SheetView, row: number, col: number): { row: number; col: number } {
@@ -134,19 +205,64 @@ export function cellAt(view: SheetView, row: number, col: number) {
   return view.rows.find((r) => r.row === row)?.cells.find((c) => c.col === col)
 }
 
+/** One more list, with what goes into its columns. What is set up already stays. */
+export const addList = (design: Design, sheet: string, list: ListDesign, cells: SheetDesign["cells"] = {}): Design =>
+  changeSheet(design, sheet, (s) => ({ ...s, lists: withList(s.lists, list), cells: { ...cells, ...s.cells } }))
+
+const withList = (lists: readonly ListDesign[], list: ListDesign) => [...lists, list].toSorted((a, b) => a.row - b.row)
+
+/**
+ * Puts a list in the place of another one, or besides the others. The one it replaces hands on which submissions
+ * are in it, and in which order. Where the rows belong to another list already, it gets fewer.
+ */
+export function startList(design: Design, sheet: string, { lists: [list], cells }: Pick<SheetDesign, "lists" | "cells">, near: number, instead: ListDesign | null = null): Design {
+  if (!list) return design
+  const base = instead ? removeList(design, sheet, instead.row) : design
+  const { lists } = sheetIn(base, sheet)
+  if (!isFree(lists, near, near)) return design
+  const [from, to] = roomFor(lists, { ...list, row: near })
+  const { filters, sort, newestPer, repeat, growRows } = instead ?? list
+  const group = instead?.group ? { by: instead.group.by, headRow: null, footRow: null } : list.group
+  const next = { ...list, filters, sort, newestPer, repeat, growRows, group, row: Math.max(from, list.row), lastRow: Math.min(to, list.lastRow) }
+  const own = Object.entries(cells).filter(([cell]) => {
+    const { row, col } = parseCell(cell)
+    return zoneIn(next, row, col) === "list"
+  })
+  return addList(base, sheet, next, Object.fromEntries(own))
+}
+
+/** Takes a list away with everything in its rows. */
+export function removeList(design: Design, sheet: string, row: number): Design {
+  return changeSheet(design, sheet, (s) => {
+    const list = s.lists.find((l) => l.row === row)
+    if (!list) return s
+    const cells = Object.entries(s.cells).filter(([cell]) => zoneIn(list, parseCell(cell).row, parseCell(cell).col) === "fixed")
+    return { ...s, lists: s.lists.filter((l) => l !== list), cells: Object.fromEntries(cells.map(([cell, c]) => [cell, c?.ofList === row ? { parts: c.parts } : c])) }
+  })
+}
+
 /**
  * Where something dropped on a cell goes. On a column's heading or on an old entry people mean
- * the column, so it goes to the list's row; the list is made when the sheet had none yet.
+ * the column, so it goes to the list's row; the list is made when the table had none yet.
  */
-export function landing(sheet: SheetDesign, view: SheetView, layout: Layout | null | undefined, row: number, col: number) {
-  const list = sheet.list ?? (layout ? listAt(layout.row, layout.lastRow) : null)
+export function landing(sheet: SheetDesign, view: SheetView, tables: readonly Layout[], row: number, col: number) {
+  const { lists } = sheet
   const at = anchorOf(view, row, col)
-  if (list) {
-    const inList = row >= list.row && row <= list.lastRow
-    const inHeader = !!layout && row >= layout.header[0] && row <= layout.header[1]
-    if (inList || inHeader) return { list, cell: cellName(list.row, inList ? col : at.col) }
+  const inside = lists.find((l) => row >= l.row && row <= l.lastRow)
+  if (inside?.across) {
+    const first = inside.across.col
+    const zone = zoneIn(inside, row, col)
+    // A title beside the entries stands for its row, but not one that goes over them.
+    const title = zone === "fixed" && at.col + (cellAt(view, at.row, at.col)?.span?.[0] ?? 1) <= first
+    return { lists, cell: title || zone === "list" || zone === "old" ? cellName(anchorOf(view, row, first).row, first) : cellName(at.row, at.col) }
   }
-  return { list: sheet.list, cell: cellName(at.row, at.col) }
+  if (inside) return { lists, cell: cellName(inside.row, col) }
+  const table = tables.find((t) => row >= t.header[0] && row <= t.header[1])
+  const list = table && lists.find((l) => tableOf(lists, tables, l) === table)
+  if (list) return { lists, cell: cellName(list.row, at.col) }
+  const open = openTables(sheet, tables).find((t) => t === table || (row >= t.row && row <= t.lastRow))
+  if (open) return { lists: withList(lists, listAt(open.row, open.lastRow)), cell: cellName(open.row, open === table ? at.col : col) }
+  return { lists, cell: cellName(at.row, at.col) }
 }
 
 /** "Name: ........" keeps its "Name:" when an answer goes into it. */
@@ -156,26 +272,26 @@ export function keptText(text: string): string {
 }
 
 /** Puts one thing into a cell, replacing what was mapped there. */
-export function drop(design: Design, view: SheetView, layout: Layout | null | undefined, at: { row: number; col: number }, part: Part) {
+export function drop(design: Design, view: SheetView, tables: readonly Layout[], at: { row: number; col: number }, part: Part) {
   const sheet = sheetIn(design, view.name)
-  const { list, cell } = landing(sheet, view, layout, at.row, at.col)
+  const { lists, cell } = landing(sheet, view, tables, at.row, at.col)
   const { row, col } = parseCell(cell)
   const there = cellAt(view, row, col)
-  const kept = zoneOf(list, row) === "fixed" && there && !there.formula ? keptText(there.text) : ""
+  const kept = zoneOf(lists, row, col) === "fixed" && there && !there.formula ? keptText(there.text) : ""
   const parts = kept ? [textPart(kept), part] : [part]
-  const next = changeSheet(design, view.name, (s) => ({ ...s, list, cells: { ...s.cells, [cell]: { parts } } }))
+  const next = changeSheet(design, view.name, (s) => ({ ...s, lists, cells: { ...s.cells, [cell]: { ...s.cells[cell], parts } } }))
   return { design: next, cell }
 }
 
 /** Moves a cell's content; two filled cells trade places. */
-export function moveCell(design: Design, view: SheetView, layout: Layout | null | undefined, from: string, at: { row: number; col: number }) {
+export function moveCell(design: Design, view: SheetView, tables: readonly Layout[], from: string, at: { row: number; col: number }) {
   const sheet = sheetIn(design, view.name)
-  const { list, cell } = landing(sheet, view, layout, at.row, at.col)
+  const { lists, cell } = landing(sheet, view, tables, at.row, at.col)
   const content = sheet.cells[from]
   if (!content || cell === from) return { design, cell: from }
   const { [from]: _, [cell]: replaced, ...others } = sheet.cells
   const cells = { ...others, [cell]: content, ...(replaced ? { [from]: replaced } : {}) }
-  return { design: changeSheet(design, view.name, (s) => ({ ...s, list, cells })), cell }
+  return { design: changeSheet(design, view.name, (s) => ({ ...s, lists, cells })), cell }
 }
 
 // ---- Columns that are not in the file. The rules match `add` on the Rust side (src-tauri/src/report/columns.rs). ----
@@ -188,23 +304,33 @@ export function columnAt(view: SheetView, list: ListDesign | null, col: number):
 }
 
 /** Where a column added beside another one has its heading. Null when a wide heading takes it in. */
-export function headingRow(view: SheetView, layout: Layout | null | undefined, [first, last]: [number, number]): number | null {
-  if (!layout) return null
-  const at = anchorOf(view, layout.header[1], first)
+export function headingRow(view: SheetView, table: Layout | null, [first, last]: [number, number]): number | null {
+  if (!table) return null
+  const at = anchorOf(view, table.header[1], first)
   const wide = cellAt(view, at.row, at.col)?.span?.[0] ?? 1
   return at.col < first || at.col + wide - 1 > last ? null : at.row
 }
 
+/** The list that a cell is in or closest to, and its table. Without a list: the table the cell is in, or the first. */
+export function around({ lists }: SheetDesign, tables: readonly Layout[], row: number | null): { list: ListDesign | null; table: Layout | null } {
+  const list = nearestList(lists, row)
+  if (list) return { list, table: tableOf(lists, tables, list) }
+  return { list, table: tables.find((t) => row !== null && row >= t.header[0] && row <= t.lastRow) ?? tables[0] ?? null }
+}
+
 /**
- * Puts a new column beside another one of the list. Everything that is set up after it moves one
+ * Puts a new column beside the one of a cell. Everything that is set up after it moves one
  * to the right, except what a title shows that begins there and gets wider.
  */
-export function addColumn(design: Design, view: SheetView, layout: Layout | null | undefined, beside: number, side: "before" | "after", heading: string) {
+export function addColumn(design: Design, view: SheetView, tables: readonly Layout[], beside: { row: number; col: number }, side: "before" | "after", heading: string) {
   // Its own rows say which cells are merged, so the list is made when there was none yet.
-  const list = sheetIn(design, view.name).list ?? (layout ? listAt(layout.row, layout.lastRow) : null)
-  const [first, last] = columnAt(view, list, beside)
+  const sheet = sheetIn(design, view.name)
+  const { list: own, table } = around(sheet, tables, beside.row)
+  const list = own ?? (table && listAt(table.row, table.lastRow))
+  const lists = own || !list ? sheet.lists : [list]
+  const [first, last] = columnAt(view, list, beside.col)
   const col = side === "after" ? last + 1 : first
-  const row = headingRow(view, layout, [first, last])
+  const row = headingRow(view, table, [first, last])
   const next = changeSheet(design, view.name, (s) => {
     const cells: SheetDesign["cells"] = {}
     for (const [cell, content] of Object.entries(s.cells)) {
@@ -214,9 +340,17 @@ export function addColumn(design: Design, view: SheetView, layout: Layout | null
     }
     if (row && heading.trim()) cells[cellName(row, col)] = { parts: [textPart(heading.trim())] }
     const added = [...s.added.map((a) => (a.col >= col ? { ...a, col: a.col + 1 } : a)), { col, likeNext: side === "before" }]
-    return { ...s, list, cells, added: added.toSorted((a, b) => a.col - b.col) }
+    const moved = lists.map((l) => withColumns(l, (c) => (c >= col ? c + 1 : c)))
+    return { ...s, lists: moved, cells, added: added.toSorted((a, b) => a.col - b.col) }
   })
   return { design: next, cell: cellName(list?.row ?? row ?? 1, col) }
+}
+
+const withColumns = (list: ListDesign, to: (col: number) => number): ListDesign => {
+  const { across } = list
+  if (!across) return list
+  const maybe = (col: number | null) => col && to(col)
+  return { ...list, across: { col: to(across.col), lastCol: to(across.lastCol), headCol: maybe(across.headCol), footCol: maybe(across.footCol) } }
 }
 
 /** Takes an added column out again, with what was set up in it. */
@@ -230,42 +364,66 @@ export function removeColumn(design: Design, view: SheetView, col: number): Desi
       if (at.col === col && !title) continue
       cells[at.col > col ? cellName(at.row, at.col - 1) : cell] = content
     }
-    return { ...s, cells, added: s.added.filter((a) => a.col !== col).map((a) => (a.col > col ? { ...a, col: a.col - 1 } : a)) }
+    const lists = s.lists.map((l) => withColumns(l, (c) => (c > col ? c - 1 : c)))
+    return { ...s, lists, cells, added: s.added.filter((a) => a.col !== col).map((a) => (a.col > col ? { ...a, col: a.col - 1 } : a)) }
   })
 }
 
 /** The same for designs whose sheets have the same columns. */
 export const columnsKey = (design: Design): string => JSON.stringify(design.sheets.filter((s) => s.added.length > 0).map((s) => [s.name, s.added]))
 
-/** Gives the list other rows. What was in its row moves along. */
-export function setListRows(design: Design, sheet: string, row: number, lastRow: number): Design {
+/** Gives a list other rows. What was in its row moves along, unless it grows to the right and only has more or fewer. */
+export function setListRows(design: Design, sheet: string, before: number, row: number, lastRow: number): Design {
   return changeSheet(design, sheet, (s) => {
-    if (!s.list) return { ...s, list: listAt(row, lastRow) }
-    const before = s.list.row
+    const right = s.lists.some((l) => l.row === before && l.across)
     const cells: SheetDesign["cells"] = {}
     for (const [cell, content] of Object.entries(s.cells)) {
       const at = parseCell(cell)
-      if (at.row !== before) cells[cell] ??= content
+      if (right || at.row !== before) cells[cell] ??= content?.ofList === before ? { ...content, ofList: row } : content
       else cells[cellName(row, at.col)] = content
     }
-    return { ...s, cells, list: { ...s.list, row, lastRow: Math.max(row, lastRow) } }
+    return { ...s, cells, lists: s.lists.map((l) => (l.row === before ? { ...l, row, lastRow: Math.max(row, lastRow) } : l)) }
   })
 }
 
-export const setList = (design: Design, sheet: string, change: Partial<ListDesign>): Design =>
-  changeSheet(design, sheet, (s) => (s.list ? { ...s, list: { ...s.list, ...change } } : s))
+/** Gives a list that grows to the right other columns. What was in its column moves along. */
+export function setListColumns(design: Design, sheet: string, row: number, next: Partial<Across>): Design {
+  return changeSheet(design, sheet, (s) => {
+    const list = s.lists.find((l) => l.row === row)
+    if (!list?.across) return s
+    const across = { ...list.across, ...next }
+    across.lastCol = Math.max(across.col, across.lastCol)
+    // They stand before and after the entries.
+    if (across.headCol && across.headCol >= across.col) across.headCol = null
+    if (across.footCol && across.footCol <= across.lastCol) across.footCol = null
+    const cells: SheetDesign["cells"] = {}
+    for (const [cell, content] of Object.entries(s.cells)) {
+      const at = parseCell(cell)
+      if (zoneIn(list, at.row, at.col) === "list") cells[cellName(at.row, across.col)] = content
+      else cells[cell] ??= content
+    }
+    return { ...s, cells, lists: s.lists.map((l) => (l === list ? { ...l, across } : l)) }
+  })
+}
+
+/** Changes the list in a row. */
+export const setList = (design: Design, sheet: string, row: number, change: Partial<ListDesign>): Design =>
+  changeSheet(design, sheet, (s) => ({ ...s, lists: s.lists.map((l) => (l.row === row ? { ...l, ...change } : l)) }))
 
 /**
- * Groups the list by a question, or not at all. A heading the file already has above the first
+ * Groups the list in a row by a question, or not at all. A heading the file already has above the first
  * entry is filled in the way it is written there: "(क) सिँचाइ" becomes "(letter) name".
  */
-export function setGroup(design: Design, view: SheetView, layout: Layout | null | undefined, by: string | null): Design {
-  const { list, cells } = sheetIn(design, view.name)
+export function setGroup(design: Design, view: SheetView, tables: readonly Layout[], row: number, by: string | null): Design {
+  const { lists, cells } = sheetIn(design, view.name)
+  const list = lists.find((l) => l.row === row)
   if (!list) return design
-  if (!by) return setList(design, view.name, { group: null })
-  if (list.group) return setList(design, view.name, { group: { ...list.group, by } })
-  const headRow = layout?.headRow && layout.headRow < list.row ? layout.headRow : null
-  const next = setList(design, view.name, { group: { by, headRow, footRow: null } })
+  if (!by) return setList(design, view.name, row, { group: null })
+  if (list.group) return setList(design, view.name, row, { group: { ...list.group, by } })
+  if (list.across) return setList(design, view.name, row, { group: { by, headRow: null, footRow: null } })
+  const table = tableOf(lists, tables, list)
+  const headRow = table?.headRow && table.headRow < row ? table.headRow : null
+  const next = setList(design, view.name, row, { group: { by, headRow, footRow: null } })
   const written = view.rows.find((r) => r.row === headRow)?.cells.find((c) => c.text.trim() && !c.formula)
   if (!headRow || !written || Object.keys(cells).some((c) => parseCell(c).row === headRow)) return next
   // "A farmer" begins with a word, "A. Farmers" with a letter.
@@ -275,14 +433,21 @@ export function setGroup(design: Design, view: SheetView, layout: Layout | null 
   return setCell(next, view.name, cellName(headRow, written.col), { parts })
 }
 
+/** What a row is about, by the words beside its entries: those closest to them. */
+export function titleBeside(view: SheetView, row: number, col: number): string {
+  const covering = view.rows.filter((r) => r.row <= row).flatMap((r) => r.cells.filter((c) => row < r.row + (c.span?.[1] ?? 1) && c.col + (c.span?.[0] ?? 1) <= col))
+  const words = covering.filter((c) => /\p{L}/u.test(c.text)).toSorted((a, b) => a.col - b.col)
+  return words.at(-1)?.text.trim().replace(/\s+/g, " ") ?? ""
+}
+
 export function keysIn(parts: readonly Part[]): string[] {
   return parts.flatMap((p) => (p.kind === "field" ? [p.key] : []))
 }
 
-/** Which cells of a sheet hold each question. */
+/** Which cells of a sheet hold each question, from the top down. */
 export function whereUsed(sheet: SheetDesign): Map<string, string[]> {
   const used = new Map<string, string[]>()
-  for (const [cell, content] of Object.entries(sheet.cells)) {
+  for (const [cell, content] of Object.entries(sheet.cells).toSorted(([a], [b]) => parseCell(a).row - parseCell(b).row)) {
     for (const key of keysIn(content.parts)) used.set(key, [...(used.get(key) ?? []), cell])
   }
   return used
@@ -326,7 +491,7 @@ export function nextLinkId(design: Design): string {
   for (let n = 1; ; n++) if (!design.links.some((l) => l.id === `l${n}`)) return `l${n}`
 }
 
-type Rules = Pick<WordDesign, "filters" | "sort" | "newestPer">
+export type Rules = Pick<WordDesign, "filters" | "sort" | "newestPer">
 
 /** Takes away a linked form and everything that used its answers. */
 export function removeLink(design: Design, id: string): Design {
@@ -338,11 +503,12 @@ export function removeLink(design: Design, id: string): Design {
   const contents = <T extends Record<string, CellContent | undefined>>(all: T) =>
     Object.fromEntries(
       Object.entries(all)
-        .map(([at, c]) => [at, { parts: parts(c?.parts ?? []) }] as const)
+        .map(([at, c]) => [at, { ...c, parts: parts(c?.parts ?? []) }] as const)
         .filter(([, c]) => c.parts.length > 0),
     )
+  const own = (filters: Filter[]) => filters.filter((f) => !gone(f.key))
   const rules = (r: Rules): Rules => ({
-    filters: r.filters.filter((f) => !gone(f.key)),
+    filters: own(r.filters),
     sort: r.sort.filter((x) => !gone(x.key)),
     newestPer: gone(r.newestPer) ? null : r.newestPer,
   })
@@ -356,13 +522,13 @@ export function removeLink(design: Design, id: string): Design {
     sheets: design.sheets.map((s) => ({
       ...s,
       cells: contents(s.cells),
-      list: s.list && { ...s.list, ...rules(s.list), group: s.list.group && gone(s.list.group.by) ? null : s.list.group },
+      lists: s.lists.map((l) => ({ ...l, ...rules(l), group: l.group && gone(l.group.by) ? null : l.group })),
     })),
     word: word && {
       ...word,
       ...rules(word),
       blanks: contents(word.blanks),
-      parts: Object.fromEntries(Object.entries(word.parts).filter(([, p]) => p && !gone(about(p)))),
+      parts: Object.fromEntries(Object.entries(word.parts).flatMap(([id, p]) => (p && !gone(about(p)) ? [[id, { ...p, filters: own(p.filters) }]] : []))),
     },
   }
 }
@@ -389,7 +555,7 @@ export const isSimple = (view: WordView, id: string) => !view.parts.find((p) => 
 /** What a part is written again for, also when nobody said so. */
 export function partDesign(view: WordView, word: WordDesign, id: string): PartDesign {
   const simple = isSimple(view, id)
-  const design = word.parts[id] ?? { each: { kind: simple ? "written" : "asIs" }, mostFirst: false, atMost: null }
+  const design = word.parts[id] ?? { each: { kind: simple ? "written" : "asIs" }, filters: [], mostFirst: false, atMost: null }
   return design.each.kind === "written" && !simple ? { ...design, each: { kind: "asIs" } } : design
 }
 
@@ -444,7 +610,7 @@ export function blankFormat(view: WordView, blank: BlankView, question: Question
 function usualDesign(view: WordView, id: string, question: Question): PartDesign {
   const part = view.parts.find((p) => p.id === id)
   const photos = view.blanks.some((b) => b.part === id && b.picture)
-  const design = { mostFirst: false, atMost: photos && !part?.rows ? (part?.copies ?? null) : null }
+  const design = { filters: [], mostFirst: false, atMost: photos && !part?.rows ? (part?.copies ?? null) : null }
   // A chapter with lists in it is about one answer that many submissions have.
   if (part?.nested) return { ...design, each: { kind: "value", key: question.key }, mostFirst: true }
   const { repeat } = question.field

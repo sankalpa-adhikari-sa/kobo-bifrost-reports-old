@@ -7,9 +7,9 @@ import type { WordView } from "./WordView";
 
 export type Report = { info: ReportInfo, design: Design, sheets: Array<SheetView>, 
 /**
- * Where the list of each sheet seems to be, in the order of `sheets`.
+ * The tables each sheet seems to have, in the order of `sheets`.
  */
-layouts: Array<Layout | null>, 
+layouts: Array<Array<Layout>>, 
 /**
  * The template, when it is a Word file.
  */

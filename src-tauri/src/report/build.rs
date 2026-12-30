@@ -11,7 +11,7 @@ use ts_rs::TS;
 use super::check::written_in;
 use super::columns;
 use super::model::{
-    Auto, CellContent, Choice, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Sort, Split,
+    Auto, CellContent, Choice, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Sort, Split, Spot,
 };
 use super::values::{
     self, Record, Written, as_amount, compare, plain_number, split_link, together, write_answer, write_date,
@@ -24,7 +24,7 @@ use crate::kobo::form::{Field, FieldKind, FormSchema};
 use crate::photo::Photo;
 use crate::xlsx::refs::CellRef;
 use crate::xlsx::view::Viewer;
-use crate::xlsx::{Block, CellOut, CellValue, GroupRows, Package, SheetFill, fill_sheet, recalculate};
+use crate::xlsx::{CellOut, CellValue, GroupRows, ListFill, Package, SheetFill, fill_sheet, recalculate};
 
 pub struct Source<'a> {
     pub template: &'a [u8],
@@ -132,7 +132,7 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
     }
     let mut template = Package::open(source.template)?;
     let fixed = columns::add(&mut template, source.design)?;
-    let skips = |s: &SheetDesign| s.list.as_ref().is_some_and(|l| l.skip_unasked);
+    let skips = |s: &SheetDesign| s.lists.iter().any(|l| l.skip_unasked);
     let views = match source.design.sheets.iter().any(skips) {
         true => Viewer::new(&template)?.sheets(&template)?,
         false => vec![],
@@ -218,17 +218,28 @@ pub fn photos_in(source: &Source, first_file: bool) -> Result<Vec<Photo>> {
 
 /// Every value to write, with a number that puts them in the order they will have in the sheet.
 fn each_cell(fill: &mut SheetFill, mut f: impl FnMut(u32, &mut CellOut)) {
-    let mut row = 0;
-    for ((r, _), cell) in &mut fill.fixed {
-        f(if fill.block.is_some_and(|b| *r > b.end()) { u32::MAX } else { *r }, cell);
-        row = row.max(*r);
-    }
-    for group in &mut fill.groups {
-        group.cells.values_mut().for_each(|cell| f(row, cell));
-        for entry in &mut group.entries {
-            row += 1;
-            entry.values_mut().for_each(|cell| f(row, cell));
+    // The last row of each list in the template, and how many entries there are up to there.
+    let mut ends: Vec<(u32, u32)> = Vec::new();
+    let mut entries = 0;
+    for list in &mut fill.lists {
+        let (first, last) = list.rows();
+        let down = list.across.is_none();
+        let mut row = first + entries;
+        for group in &mut list.groups {
+            group.cells.values_mut().for_each(|cell| f(row, cell));
+            for entry in &mut group.entries {
+                if down {
+                    row += 1;
+                    entries += 1;
+                }
+                entry.values_mut().for_each(|cell| f(row, cell));
+            }
         }
+        ends.push((last, entries));
+    }
+    for ((r, _), cell) in &mut fill.fixed {
+        let above = ends.iter().rev().find(|(end, _)| r > end).map_or(0, |(_, entries)| *entries);
+        f(*r + above, cell);
     }
 }
 
@@ -273,11 +284,8 @@ impl<'a> Context<'a> {
         if let Some(word) = &design.word {
             return records.iter().filter(|r| self.passes(r, &word.filters)).collect();
         }
-        let lists: Vec<Option<&ListDesign>> = design.sheets.iter().map(|s| s.list.as_ref()).collect();
-        records
-            .iter()
-            .filter(|r| lists.is_empty() || lists.iter().any(|l| l.is_none_or(|l| self.passes(r, &l.filters))))
-            .collect()
+        let wants = |s: &SheetDesign, r| s.lists.is_empty() || s.lists.iter().any(|l| self.passes(r, &l.filters));
+        records.iter().filter(|r| design.sheets.is_empty() || design.sheets.iter().any(|s| wants(s, r))).collect()
     }
 
     pub(super) fn written(&self) -> Vec<(&'a str, Vec<&'a Format>)> {
@@ -347,7 +355,7 @@ impl<'a> Context<'a> {
         records
     }
 
-    fn passes(&self, record: &Record, filters: &[Filter]) -> bool {
+    pub(super) fn passes(&self, record: &Record, filters: &[Filter]) -> bool {
         filters.iter().filter(|f| !f.key.is_empty()).all(|f| {
             let answer = record.text(&f.key);
             let kind = self.fields.get(&f.key).map(|x| x.kind);
@@ -386,7 +394,7 @@ impl<'a> Context<'a> {
     }
 
     fn sheet(&self, design: &SheetDesign, records: &[&Record]) -> Result<Option<SheetFill>> {
-        if design.cells.is_empty() && design.list.is_none() {
+        if design.cells.is_empty() && design.lists.is_empty() {
             return Ok(None);
         }
         let mut cells: Vec<(CellRef, &CellContent)> = Vec::new();
@@ -394,84 +402,82 @@ impl<'a> Context<'a> {
             let at = CellRef::parse(address).ok_or_else(|| Error::msg(format!("“{address}” is not a cell.")))?;
             cells.push((at, content));
         }
+        let lists = design.in_order();
+        let chosen: Vec<Vec<&Record>> = lists.iter().map(|l| self.chosen(records, (*l).into())).collect();
         let mut fill = SheetFill { sheet: design.name.clone(), ..Default::default() };
-        let Some(list) = &design.list else {
-            let scope = Scope::about(records);
-            fill.fixed = cells.iter().map(|(at, c)| ((at.row, at.col), self.cell(c, &scope))).collect();
-            fill.grow_rows = true;
-            return Ok(Some(fill));
-        };
+        fill.grow_rows = lists.is_empty() || lists.iter().any(|l| l.grow_rows);
+        fill.lists = lists.iter().zip(&chosen).map(|(list, kept)| self.list(list, &cells, kept)).collect();
 
-        fill.grow_rows = list.grow_rows;
-        let group_by = list.group.as_ref().filter(|g| !g.by.is_empty());
-        let block = Block {
-            head: group_by.and_then(|g| g.head_row),
-            row: list.row,
-            last: list.last_row.max(list.row),
-            foot: group_by.and_then(|g| g.foot_row),
+        // Around the lists a cell is about one of them, or about everybody in any of them.
+        let all: Vec<&Record> = match chosen.as_slice() {
+            [] => records.to_vec(),
+            [one] => one.clone(),
+            more => {
+                let there: HashSet<*const Record> = more.iter().flatten().map(|r| *r as *const Record).collect();
+                records.iter().copied().filter(|r| there.contains(&(*r as *const Record))).collect()
+            }
         };
-        let kept = self.chosen(records, list.into());
+        for (at, content) in &cells {
+            if lists.iter().any(|l| l.spot(*at) != Spot::Outside) {
+                continue;
+            }
+            let one = content.of_list.and_then(|row| lists.iter().position(|l| l.row == row));
+            let scope = Scope::about(one.map_or(&all, |n| &chosen[n]));
+            fill.fixed.insert((at.row, at.col), self.cell(content, &scope));
+        }
+        Ok(Some(fill))
+    }
+
+    /// The rows of one list, or its columns. `kept`: the submissions in it.
+    fn list(&self, list: &ListDesign, cells: &[(CellRef, &CellContent)], kept: &[&Record]) -> ListFill {
+        let block = list.block();
+        let mut around: Vec<(CellRef, &CellContent)> = Vec::new();
+        let mut mine: Vec<(u32, &CellContent)> = Vec::new();
+        for (at, content) in cells {
+            match list.spot(*at) {
+                Spot::Group => around.push((*at, content)),
+                Spot::Entry(key) => mine.push((key, content)),
+                Spot::Old | Spot::Outside => {}
+            }
+        }
         let entries: Vec<Record> = match list.repeat.as_deref().filter(|r| !r.is_empty()) {
             Some(repeat) => kept.iter().flat_map(|r| entries_of(r, repeat)).collect(),
             None => kept.iter().map(|r| (*r).clone()).collect(),
         };
         let mut rows: Vec<&Record> = entries.iter().collect();
         self.sort(&mut rows, &list.sort);
-
-        let groups: Vec<Vec<&Record>> = match group_by {
+        let groups: Vec<Vec<&Record>> = match list.group.as_ref().filter(|g| !g.by.is_empty()) {
             None => vec![rows],
             Some(g) => self.groups(rows, &g.by).into_iter().map(|(_, list)| list).collect(),
         };
 
-        let about = Scope::about(&kept);
-        for (at, content) in &cells {
-            if at.row < block.start() || at.row > block.end() {
-                fill.fixed.insert((at.row, at.col), self.cell(content, &about));
-            }
-        }
+        let across = list.across.map(|_| list.rows());
+        let mut fill = ListFill { block, across, groups: vec![], grow_rows: list.grow_rows, unasked: vec![] };
         let mut number = 0;
         for (g, rows) in groups.iter().enumerate() {
             let mut out = GroupRows::default();
             let scope = Scope { one: None, many: rows, row_number: 0, number_in_group: 0, group: g };
-            for (at, content) in &cells {
-                if (block.start()..block.row).contains(&at.row) || (block.last + 1..=block.end()).contains(&at.row) {
-                    out.cells.insert((at.row, at.col), self.cell(content, &scope));
-                }
+            for (at, content) in &around {
+                out.cells.insert((at.row, at.col), self.cell(content, &scope));
             }
             for (i, record) in rows.iter().enumerate() {
                 number += 1;
                 let scope = Scope { one: Some(record), row_number: number, number_in_group: i + 1, ..scope };
-                out.entries.push(
-                    cells
-                        .iter()
-                        .filter(|(at, _)| at.row == block.row)
-                        .map(|(at, c)| (at.col, self.cell(c, &scope)))
-                        .collect(),
-                );
+                out.entries.push(mine.iter().map(|(key, c)| (*key, self.cell(c, &scope))).collect());
             }
             fill.groups.push(out);
         }
-        if list.skip_unasked && number > 0 {
-            fill.unasked = self.unasked(&cells, block.row, &fill.groups, &groups);
+        if list.skip_unasked && across.is_none() && number > 0 {
+            fill.unasked = self.unasked(cells, block.row, &fill.groups, &groups);
         }
         if number == 0 {
             // An empty list keeps one row, with nothing in the cells that would have had answers.
-            let nothing = |wanted: &dyn Fn(u32) -> bool| {
-                cells
-                    .iter()
-                    .filter(|(at, _)| wanted(at.row))
-                    .map(|(at, _)| ((at.row, at.col), CellOut::default()))
-                    .collect::<HashMap<_, _>>()
-            };
             fill.groups = vec![GroupRows {
-                cells: nothing(&|r| {
-                    (block.start()..block.row).contains(&r) || (block.last + 1..=block.end()).contains(&r)
-                }),
-                entries: vec![nothing(&|r| r == block.row).into_iter().map(|((_, col), out)| (col, out)).collect()],
+                cells: around.iter().map(|(at, _)| ((at.row, at.col), CellOut::default())).collect(),
+                entries: vec![mine.iter().map(|(key, _)| (*key, CellOut::default())).collect()],
             }];
         }
-        fill.block = Some(block);
-        Ok(Some(fill))
+        fill
     }
 
     /// The columns of a list that stay empty because the form asked nobody in it. A question that

@@ -4,7 +4,7 @@ import * as stylex from "@stylexjs/stylex"
 import type { LucideIcon } from "lucide-react"
 import { ArrowDownUp, ChevronDown, CopyCheck, ListFilter, Plus, Trash2 } from "lucide-react"
 import type { ComponentProps, ReactNode } from "react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { QuestionPicker } from "@/components/question-picker"
 import { Button } from "@/components/ui/button"
@@ -12,6 +12,7 @@ import { DateInput, Field, Input, Select } from "@/components/ui/controls"
 import type { Filter } from "@/lib/bindings/Filter"
 import type { FilterOp } from "@/lib/bindings/FilterOp"
 import type { Sort } from "@/lib/bindings/Sort"
+import { columnName, columnNumber, plural } from "@/lib/format"
 import { type Catalog, labelIn, type Question } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -26,28 +27,64 @@ type Props = {
   sortable?: (q: Question) => boolean
 }
 
+const own = (q: Question) => !q.field.repeat
+
+const NAMED = 2
+const LONGEST = 40
+const short = (text: string) => (text.length > LONGEST ? `${text.slice(0, LONGEST).trimEnd()}…` : text)
+
+/** "Decision is Suitable, Ward is 3 and 1 more condition". Nothing when every submission passes. */
+export function conditionText(filters: readonly Filter[], catalog: Catalog, language: number): string {
+  const texts = filters
+    .filter((f) => !needsValue(f.op) || f.value.trim())
+    .map((f) => {
+      const choice = f.op === "contains" ? undefined : catalog.byKey.get(f.key)?.field.choices.find((c) => c.name === f.value)
+      const value = needsValue(f.op) ? ` ${short(choice ? labelIn(choice.labels, language, choice.name) : f.value.trim())}` : ""
+      return `${short(nameOf(catalog, f.key))} ${opName(f, catalog)}${value}`
+    })
+  const more = texts.length - NAMED
+  return more > 0 ? `${texts.slice(0, NAMED).join(", ")} and ${plural(more, "more condition")}` : texts.join(" and ")
+}
+
+/** " where Decision is Suitable", for the end of a sentence. */
+export const where = (...about: Parameters<typeof conditionText>) => {
+  const text = conditionText(...about)
+  return text && ` where ${text}`
+}
+
+/** Which submissions, for an `Options` list. */
+export function FilterOption({ filters, all = "All submissions are in it.", onChange }: { filters: Filter[]; /** What is in it without a condition. */ all?: string; onChange: (filters: Filter[], tag?: string) => void }) {
+  const { catalog } = useEditor()
+  return (
+    <Option icon={ListFilter} title="Submissions" value={filters.length === 0 ? "All" : plural(filters.length, "condition")} on={filters.length > 0}>
+      {filters.length !== 1 && <p {...stylex.props(ruleStyles.hint)}>{filters.length === 0 ? `${all} Add a condition to have only some of them.` : "All of these have to be true."}</p>}
+      {filters.map((f, i) => (
+        <FilterRow
+          // The rows have no identity of their own.
+          key={`${i}-${f.key}`}
+          filter={f}
+          only={own}
+          onChange={(next, typing) =>
+            onChange(
+              filters.map((x, n) => (n === i ? { ...x, ...next } : x)),
+              typing ? `filter-${i}` : undefined,
+            )
+          }
+          onRemove={() => onChange(filters.filter((_, n) => n !== i))}
+        />
+      ))}
+      <QuestionPicker catalog={catalog} value={null} only={own} onChange={(key) => key && onChange([...filters, { key, op: "is", value: "" }])} trigger={<Add>Add a condition</Add>} />
+    </Option>
+  )
+}
+
 /** Three choices for an `Options` list. */
 export function RuleOptions({ rules: { filters, sort, newestPer }, onChange, sortable }: Props) {
   const { catalog } = useEditor()
-  const own = useCallback((q: Question) => !q.field.repeat, [])
-  const setFilter = (i: number, f: Partial<Filter>, tag?: string) => onChange({ filters: filters.map((x, n) => (n === i ? { ...x, ...f } : x)) }, tag)
   const [first, ...others] = sort
   return (
     <>
-      <Option icon={ListFilter} title="Submissions" value={filters.length === 0 ? "All" : filters.length === 1 ? "1 condition" : `${filters.length} conditions`} on={filters.length > 0}>
-        {filters.length !== 1 && <p {...stylex.props(ruleStyles.hint)}>{filters.length === 0 ? "All submissions are in it. Add a condition to have only some of them." : "All of these have to be true."}</p>}
-        {filters.map((f, i) => (
-          <FilterRow
-            // The rows have no identity of their own.
-            key={`${i}-${f.key}`}
-            filter={f}
-            only={own}
-            onChange={(next, typing) => setFilter(i, next, typing ? `filter-${i}` : undefined)}
-            onRemove={() => onChange({ filters: filters.filter((_, n) => n !== i) })}
-          />
-        ))}
-        <QuestionPicker catalog={catalog} value={null} only={own} onChange={(key) => key && onChange({ filters: [...filters, { key, op: "is", value: "" }] })} trigger={<Add>Add a condition</Add>} />
-      </Option>
+      <FilterOption filters={filters} onChange={(next, tag) => onChange({ filters: next }, tag)} />
 
       <Option icon={ArrowDownUp} title="Order" value={first ? nameOf(catalog, first.key) + (others.length > 0 ? ` +${others.length}` : "") : "Oldest first"} on={!!first}>
         {!first && <p {...stylex.props(ruleStyles.hint)}>The oldest submission comes first.</p>}
@@ -156,18 +193,24 @@ function directionsOf(question: Question | undefined): { value: "up" | "down"; l
   ]
 }
 
-/** Takes the number when the person is done typing, not at every digit. */
-export function RowInput({ value, onChange, empty, min = 1, max = 1_000_000 }: { value: number | null; onChange: (row: number | null) => void; empty?: string; min?: number; max?: number }) {
-  const [typed, setTyped] = useState(value === null ? "" : String(value))
-  useEffect(() => setTyped(value === null ? "" : String(value)), [value])
+/** The last column of a sheet: XFD. */
+export const LAST_COLUMN = 16_384
+
+type NumberInputProps = { value: number | null; onChange: (place: number | null) => void; empty?: string; min?: number; max?: number; /** It is a column and has letters. */ letters?: boolean }
+
+/** Takes a number when the person is done typing, not at every digit. */
+export function NumberInput({ value, onChange, empty, min = 1, max = 1_000_000, letters }: NumberInputProps) {
+  const shown = value === null ? "" : letters ? columnName(value) : String(value)
+  const [typed, setTyped] = useState(shown)
+  useEffect(() => setTyped(shown), [shown])
   const done = () => {
     if (typed.trim() === "" && empty) return value !== null && onChange(null)
-    const row = Math.min(max, Math.max(min, Math.trunc(Number(typed))))
-    if (!Number.isFinite(row) || typed.trim() === "") return setTyped(value === null ? "" : String(value))
-    setTyped(String(row))
-    if (row !== value) onChange(row)
+    const place = Math.min(max, Math.max(min, letters ? columnNumber(typed.trim()) : Math.trunc(Number(typed))))
+    if (!Number.isFinite(place) || typed.trim() === "") return setTyped(shown)
+    setTyped(letters ? columnName(place) : String(place))
+    if (place !== value) onChange(place)
   }
-  return <Input inputMode="numeric" value={typed} placeholder={empty} onValueChange={setTyped} onBlur={done} onKeyDown={(e) => e.key === "Enter" && done()} />
+  return <Input inputMode={letters ? undefined : "numeric"} value={typed} placeholder={empty} onValueChange={setTyped} onBlur={done} onKeyDown={(e) => e.key === "Enter" && done()} />
 }
 
 const opNames: Record<FilterOp, string> = {
@@ -221,7 +264,9 @@ export function FilterValue({ filter, catalog, language, onChange }: { filter: F
 export const needsValue = (op: FilterOp) => op !== "answered" && op !== "notAnswered"
 
 /** "Visit date is on or after" */
-export const filterName = (filter: Filter, catalog: Catalog) => `${nameOf(catalog, filter.key)} ${opsFor(catalog.byKey.get(filter.key)).find((o) => o.value === filter.op)?.label ?? opNames[filter.op]}`
+export const filterName = (filter: Filter, catalog: Catalog) => `${nameOf(catalog, filter.key)} ${opName(filter, catalog)}`
+
+const opName = ({ key, op }: Filter, catalog: Catalog) => opsFor(catalog.byKey.get(key)).find((o) => o.value === op)?.label ?? opNames[op]
 
 function FilterRow({ filter, only, onChange, onRemove }: { filter: Filter; only: (q: Question) => boolean; onChange: (f: Partial<Filter>, typing?: boolean) => void; onRemove: () => void }) {
   const { catalog, design } = useEditor()

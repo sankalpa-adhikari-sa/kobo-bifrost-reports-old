@@ -134,6 +134,7 @@ pub fn run() {
             commands::open_backup,
             commands::restore_backup,
             commands::suggest_sheet,
+            commands::suggest_across,
             commands::suggest_format,
             commands::preview_report,
             commands::run_report,

@@ -56,6 +56,11 @@ impl CellRef {
         let d = |abs| if abs { "$" } else { "" };
         format!("{}{}{}{}", d(self.abs_col), col_name(self.col), d(self.abs_row), self.row)
     }
+
+    /// Its row as the column, and its column as the row.
+    pub fn turned(self) -> Self {
+        Self { row: self.col, col: self.row, abs_row: self.abs_col, abs_col: self.abs_row }
+    }
 }
 
 fn strip_dollar(text: &str) -> (bool, &str) {
@@ -107,6 +112,15 @@ impl Area {
                 }
                 _ => None,
             },
+        }
+    }
+
+    pub fn turned(self) -> Self {
+        match self {
+            Area::Cell(c) => Area::Cell(c.turned()),
+            Area::Range(a, b) => Area::Range(a.turned(), b.turned()),
+            Area::Rows(a, b) => Area::Cols(a, b),
+            Area::Cols(a, b) => Area::Rows(a, b),
         }
     }
 
@@ -248,15 +262,8 @@ pub trait Moves {
         root.walk_mut(&mut |e| move_attr(e, "ref", self));
     }
 
-    /// The row under the corner of a picture or a note.
-    fn row_under(&self, row: u32) -> u32 {
-        row
-    }
-
-    /// The column under it.
-    fn col_under(&self, col: u32) -> u32 {
-        col
-    }
+    /// The row and column under a corner of a picture or a note. `from`: where it begins.
+    fn corner(&self, from: (u32, u32), at: (u32, u32)) -> (u32, u32);
 }
 
 pub fn move_attr(e: &mut Element, name: &str, moves: &(impl Moves + ?Sized)) {
@@ -275,8 +282,8 @@ impl Moves for Plan {
         Plan::sqref(self, sqref)
     }
 
-    fn row_under(&self, row: u32) -> u32 {
-        if row > self.block.end() { self.outside(row) } else { row }
+    fn corner(&self, _: (u32, u32), (row, col): (u32, u32)) -> (u32, u32) {
+        (self.below(row), col)
     }
 }
 
@@ -446,6 +453,96 @@ impl Plan {
     pub fn outside(&self, r: u32) -> u32 {
         self.row(r, true, At::Outside, Side::First)
     }
+
+    /// The same, but rows of the list stay as they are.
+    pub fn below(&self, r: u32) -> u32 {
+        if r > self.block.end() { self.outside(r) } else { r }
+    }
+}
+
+/// A list that grows to the right. Only what is in its own rows moves, so tables above and under it
+/// keep their columns.
+#[derive(Debug, Clone)]
+pub struct Across {
+    /// What happens to its columns, as if they were rows.
+    pub plan: Plan,
+    /// Its first and last row.
+    pub rows: (u32, u32),
+    /// The last column with a cell in these rows once it is filled.
+    pub end: u32,
+}
+
+impl Across {
+    pub fn has_row(&self, row: u32) -> bool {
+        (self.rows.0..=self.rows.1).contains(&row)
+    }
+
+    fn is_entry(&self, c: CellRef) -> bool {
+        self.has_row(c.row) && self.plan.in_data(c.col)
+    }
+
+    pub fn area(&self, area: Area, at: At, aggregate: bool) -> Area {
+        let in_sheet = |c: CellRef| CellRef { col: c.col.min(MAX_COL), ..c };
+        let moved = || match self.plan.area(area.turned(), at, aggregate).turned() {
+            Area::Cell(c) => Area::Cell(in_sheet(c)),
+            Area::Range(a, b) => Area::Range(in_sheet(a), in_sheet(b)),
+            Area::Cols((a, x), (b, y)) => Area::Cols((a.min(MAX_COL), x), (b.min(MAX_COL), y)),
+            rows => rows,
+        };
+        let block = &self.plan.block;
+        let touches = |a: u32, b: u32| a.min(b) <= block.end() && a.max(b) >= block.start();
+        match area {
+            Area::Cell(c) if self.has_row(c.row) => moved(),
+            Area::Cell(_) | Area::Rows(..) => area,
+            Area::Range(a, b) if self.has_row(a.row) && self.has_row(b.row) => moved(),
+            // Other rows are in it too, and those do not move: it takes in what the list has now, but
+            // no empty columns after that.
+            Area::Range(a, b) => {
+                let (top, bottom) = (a.row.min(b.row), a.row.max(b.row));
+                if bottom < self.rows.0 || top > self.rows.1 || !touches(a.col, b.col) {
+                    return area;
+                }
+                match moved() {
+                    Area::Range(x, y) if at == At::Outside => Area::Range(
+                        CellRef { col: x.col.min(a.col).min(b.col), ..x },
+                        CellRef { col: y.col.min(self.end).max(a.col).max(b.col), ..y },
+                    ),
+                    moved => moved,
+                }
+            }
+            Area::Cols((a, _), (b, _)) if touches(a, b) => match moved() {
+                Area::Cols((x, p), (y, q)) if at == At::Outside => {
+                    Area::Cols((x.min(a).min(b), p), (y.min(self.end).max(a).max(b), q))
+                }
+                moved => moved,
+            },
+            Area::Cols(..) => area,
+        }
+    }
+}
+
+impl Moves for Across {
+    fn formula(&self, formula: &str, sheet: &str, here: bool, at: At) -> String {
+        map_formula(formula, |named, area, aggregate| is_on(named, sheet, here).then(|| self.area(area, at, aggregate)))
+    }
+
+    fn sqref(&self, sqref: &str) -> String {
+        let moved = |r: &str| match Area::parse(r) {
+            Some(Area::Cell(c)) if self.is_entry(c) => match self.area(Area::Range(c, c), At::Outside, false) {
+                Area::Range(a, b) if a == b => a.name(),
+                moved => moved.text(),
+            },
+            Some(area) => self.area(area, At::Outside, false).text(),
+            None => r.to_owned(),
+        };
+        sqref.split_whitespace().map(moved).collect::<Vec<_>>().join(" ")
+    }
+
+    fn corner(&self, from: (u32, u32), (row, col): (u32, u32)) -> (u32, u32) {
+        let moves = self.has_row(from.0) && from.1 > self.plan.block.end();
+        let shift = if moves { self.plan.shift } else { 0 };
+        (row, (i64::from(col) + shift).clamp(1, i64::from(MAX_COL)) as u32)
+    }
 }
 
 #[cfg(test)]
@@ -516,6 +613,29 @@ mod tests {
         assert_eq!(plan.sqref("X7 A1:B2 C9"), "X7:X10 A1:B2 C12");
         assert_eq!(plan.formula("$5:$5", "S", true, At::Outside), "$5:$5");
         assert_eq!(plan.formula("'It''s'!$A$1:$U$12", "It's", false, At::Outside), "'It''s'!$A$1:$U$15");
+    }
+
+    #[test]
+    fn a_list_to_the_right_moves_only_its_own_rows() {
+        // Entries in column C of rows 4 to 8, over old ones until D.
+        let block = Block { head: None, row: 3, last: 4, foot: None };
+        let across = Across { plan: Plan::new(block, &[5]), rows: (4, 8), end: 9 };
+        assert_eq!(across.plan.shift, 3);
+        let f = |s| across.formula(s, "S", true, At::Outside);
+        assert_eq!(f("SUM(C5:D5)+E5+C5"), "SUM(C5:G5)+H5+C5");
+        assert_eq!(f("SUM(C5)"), "SUM(C5:G5)");
+        assert_eq!(f("E3+E9+SUM(C2:D3)"), "E3+E9+SUM(C2:D3)", "rows above and under it");
+        assert_eq!(f("$A$1:$F$20"), "$A$1:$I$20");
+        let nothing_after = Across { end: 7, ..across.clone() };
+        assert_eq!(nothing_after.sqref("A1:F20 A1:Z20"), "A1:G20 A1:Z20");
+        assert_eq!(f("SUM(C2:C20)+SUM(F2:F20)"), "SUM(C2:G20)+SUM(F2:F20)");
+        assert_eq!(f("SUM(C:C)+SUM(5:5)"), "SUM(C:G)+SUM(5:5)");
+        assert_eq!(across.sqref("C5 A5 C6:D7 E4 C9"), "C5:G5 A5 C6:G7 H4 C9");
+        // In the third entry, which is in E.
+        let entry = |s| across.formula(s, "S", true, At::Entry(0, 5));
+        assert_eq!(entry("SUM(C5:C7)*$B5/$E5+C2"), "SUM(E5:E7)*$B5/$H5+C2");
+        assert_eq!(entry("RANK(C5,$C5:$D5)+SUM(C2:C5)"), "RANK(E5,$C5:$G5)+SUM(E2:E5)");
+        assert_eq!((across.corner((5, 5), (9, 6)), across.corner((2, 5), (5, 6))), ((9, 9), (5, 6)));
     }
 
     #[test]

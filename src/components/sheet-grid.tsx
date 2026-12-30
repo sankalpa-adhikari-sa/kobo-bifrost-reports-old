@@ -32,7 +32,11 @@ type Props = {
   /** What to draw in a filled cell instead of its text. Another function draws them all again. */
   content?: (cell: string) => ReactNode
   filled?: ReadonlySet<string>
-  zone?: (row: number) => Zone
+  /** What whole rows and columns turn into, to mark their numbers and letters. */
+  rowZone?: (row: number) => Zone
+  columnZone?: (col: number) => Zone
+  /** Whether a cell has an old entry, which will be replaced. */
+  isOld?: (row: number, col: number) => boolean
 }
 
 const HEAD = 24
@@ -43,7 +47,7 @@ const EXTRA_ROWS = 6
 const EXTRA_WIDTH = 72
 const EXTRA_HEIGHT = 20
 
-export function SheetGrid({ sheet, zoom, ref, selected, target, onSelect, onKeyDown, content, filled, zone }: Props) {
+export function SheetGrid({ sheet, zoom, ref, selected, target, onSelect, onKeyDown, content, filled, rowZone, columnZone, isOld }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const paper = useRef<HTMLDivElement>(null)
 
@@ -161,7 +165,7 @@ export function SheetGrid({ sheet, zoom, ref, selected, target, onSelect, onKeyD
         {lefts.slice(0, -1).map((left, i) => (
           <div
             key={columnName(i + 1)}
-            {...stylex.props(styles.column, selected?.col === i + 1 && styles.headOn)}
+            {...stylex.props(styles.column, zones[columnZone?.(i + 1) ?? "fixed"], selected?.col === i + 1 && styles.headOn)}
             style={{ left: GUTTER + left * zoom, width: ((lefts[i + 1] ?? 0) - left) * zoom }}
           >
             {(lefts[i + 1] ?? 0) - left > 14 && columnName(i + 1)}
@@ -172,7 +176,7 @@ export function SheetGrid({ sheet, zoom, ref, selected, target, onSelect, onKeyD
         <div {...stylex.props(styles.gutter)}>
           {items.map((v) => {
             const row = rows[v.index]?.row ?? 0
-            const kind = zone?.(row) ?? "fixed"
+            const kind = rowZone?.(row) ?? "fixed"
             return (
               <div key={v.key} {...stylex.props(styles.number, zones[kind], selected?.row === row && styles.headOn)} style={{ top: v.start, height: v.size }}>
                 {row}
@@ -197,7 +201,7 @@ export function SheetGrid({ sheet, zoom, ref, selected, target, onSelect, onKeyD
                 rows={rows}
                 looks={sheet.styles}
                 zoom={zoom}
-                zone={zone?.(row.row) ?? "fixed"}
+                isOld={isOld}
                 content={content}
                 filled={filled}
               />
@@ -227,12 +231,12 @@ type RowProps = {
   rows: RowView[]
   looks: CellStyle[]
   zoom: number
-  zone: Zone
+  isOld?: (row: number, col: number) => boolean
   content?: (cell: string) => ReactNode
   filled?: ReadonlySet<string>
 }
 
-const Row = memo(function Row({ row, top, height, lefts, rows, looks, zoom, zone, content, filled }: RowProps) {
+const Row = memo(function Row({ row, top, height, lefts, rows, looks, zoom, isOld, content, filled }: RowProps) {
   const drawn = new Set(row.cells.map((c) => c.col))
   const cells = [...row.cells]
   // Mapped cells that are empty in the template.
@@ -243,7 +247,7 @@ const Row = memo(function Row({ row, top, height, lefts, rows, looks, zoom, zone
     if (!drawn.has(col)) cells.push({ col, text: "", style: -1 })
   }
   return (
-    <div role="row" aria-rowindex={row.row} {...stylex.props(styles.row, zone === "old" && styles.old)} style={{ top, height }}>
+    <div role="row" aria-rowindex={row.row} {...stylex.props(styles.row)} style={{ top, height }}>
       {cells.map((c) => {
         const name = cellName(row.row, c.col)
         const look = looks[c.style]
@@ -260,7 +264,7 @@ const Row = memo(function Row({ row, top, height, lefts, rows, looks, zoom, zone
             id={`cell-${name}`}
             role="gridcell"
             aria-colindex={c.col}
-            {...stylex.props(styles.cell, !!c.span && styles.merged, down > 1 && styles.tall)}
+            {...stylex.props(styles.cell, !!c.span && styles.merged, down > 1 && styles.tall, isOld?.(row.row, c.col) && styles.old)}
             style={{
               left,
               width,
@@ -350,7 +354,7 @@ const styles = stylex.create({
   target: { position: "absolute", zIndex: 2, borderWidth: 2, borderStyle: "dashed", borderColor: GREEN, backgroundColor: "rgb(31 122 69 / 0.15)", pointerEvents: "none" },
 })
 
-/** The row numbers show what a row turns into. */
+/** The numbers and letters show what a row or a column turns into. */
 const zones = stylex.create({
   fixed: {},
   list: { backgroundColor: GREEN, color: "white", fontWeight: 700 },

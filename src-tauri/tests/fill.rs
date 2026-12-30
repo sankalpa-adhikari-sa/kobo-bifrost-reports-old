@@ -5,7 +5,7 @@ use kobo_excel_builder_lib::photo::Photo;
 use kobo_excel_builder_lib::report::build::{Built, Outcome, Source, build};
 use kobo_excel_builder_lib::report::check::{Finding, FindingKind, check};
 use kobo_excel_builder_lib::report::model::*;
-use kobo_excel_builder_lib::report::suggest::{find_layout, suggest_sheet};
+use kobo_excel_builder_lib::report::suggest::{find_layout, find_layouts, suggest_across, suggest_list, suggest_sheet};
 use kobo_excel_builder_lib::xlsx::Package;
 use kobo_excel_builder_lib::xlsx::view::{SheetView, Viewer};
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ fn field(key: &str, format: Format) -> Part {
 }
 
 fn cell(parts: Vec<Part>) -> CellContent {
-    CellContent { parts }
+    CellContent::of(parts)
 }
 
 /// The design the app proposes for the first sheet.
@@ -206,7 +206,7 @@ fn a_shorter_list_leaves_no_old_entries() {
 fn groups_repeat_their_heading_and_total() {
     let mut design = proposed();
     let sheet = &mut design.sheets[0];
-    let list = sheet.list.as_mut().unwrap();
+    let list = &mut sheet.lists[0];
     list.group = Some(GroupDesign { by: "who/program".into(), head_row: Some(6), foot_row: Some(10) });
     list.sort = vec![Sort { key: "marks".into(), descending: true }];
     let text = |t: &str| Part::Text { text: t.into() };
@@ -263,7 +263,7 @@ fn an_excel_table_grows_with_its_rows() {
     let design = Design {
         sheets: vec![SheetDesign {
             name: "Table".into(),
-            list: Some(ListDesign { row: 2, last_row: 3, ..Default::default() }),
+            lists: vec![ListDesign { row: 2, last_row: 3, ..Default::default() }],
             cells: [
                 ("A2".to_owned(), cell(vec![field("who/name", Format::default())])),
                 ("C2".to_owned(), cell(vec![field("marks", Format::default())])),
@@ -282,7 +282,7 @@ fn an_excel_table_grows_with_its_rows() {
 #[test]
 fn filters_and_newest_only() {
     let mut design = proposed();
-    let list = design.sheets[0].list.as_mut().unwrap();
+    let list = &mut design.sheets[0].lists[0];
     list.filters = vec![
         Filter { key: "who/program".into(), op: FilterOp::Is, value: "water".into() },
         Filter { key: "_submission_time".into(), op: FilterOp::AtMost, value: "2026-12-05".into() },
@@ -304,7 +304,7 @@ fn filters_and_newest_only() {
 #[test]
 fn nothing_matches_and_a_question_is_gone() {
     let mut design = proposed();
-    design.sheets[0].list.as_mut().unwrap().filters =
+    design.sheets[0].lists[0].filters =
         vec![Filter { key: "budget".into(), op: FilterOp::AtLeast, value: "999999".into() }];
     let (files, outcome) = run(&design, &submissions());
     assert!(files.is_empty());
@@ -337,7 +337,7 @@ fn a_household_in_one_cell_or_one_row_each() {
     assert_eq!(column(8), ["40, 9", "9.0", ""]);
     assert_eq!(s.text(3, 1), "58");
 
-    design.sheets[0].list.as_mut().unwrap().repeat = Some("member".into());
+    design.sheets[0].lists[0].repeat = Some("member".into());
     let (files, _) = run(&design, &rows);
     let s = &sheets(&files[0].bytes)[0];
     let column = |c: u32| (7..=9).map(|r| s.text(r, c)).collect::<Vec<_>>();
@@ -349,7 +349,7 @@ fn a_household_in_one_cell_or_one_row_each() {
 fn a_list_without_entries_has_one_blank_row() {
     let mut design = proposed();
     let sheet = &mut design.sheets[0];
-    let list = sheet.list.as_mut().unwrap();
+    let list = &mut sheet.lists[0];
     list.repeat = Some("member".into());
     list.group = Some(GroupDesign { by: "who/program".into(), head_row: Some(6), foot_row: Some(10) });
     sheet.cells.insert("A6".into(), cell(vec![field("who/program", Format::default())]));
@@ -504,7 +504,7 @@ fn points_out_what_is_odd() {
         .find(|(_, c)| matches!(&c.parts[..], [Part::Field { key, .. }] if key == "who/address"));
     let address = address.unwrap().0.clone();
     design.sheets[0].cells.insert(address, cell(vec![expected]));
-    design.sheets[0].list.as_mut().unwrap().newest_per = Some("who/phone".into());
+    design.sheets[0].lists[0].newest_per = Some("who/phone".into());
     let kinds: Vec<_> = found(&design, &rows).iter().map(|f| f.kind).collect();
     assert_eq!(kinds, [FindingKind::Number, FindingKind::Date]);
 
@@ -531,7 +531,7 @@ fn run_asked(design: &Design, conditional: &[&str], rows: &[Value]) -> Vec<Built
         field.conditional = true;
     }
     let mut design = design.clone();
-    design.sheets.iter_mut().filter_map(|s| s.list.as_mut()).for_each(|l| l.skip_unasked = true);
+    design.sheets.iter_mut().flat_map(|s| &mut s.lists).for_each(|l| l.skip_unasked = true);
     run_form(&schema, &design, rows, &|_| None).0
 }
 
@@ -699,11 +699,11 @@ fn an_added_column_takes_no_dates_or_greek_letters_along() {
 
 #[test]
 fn an_excel_table_keeps_one_name_for_each_column() {
-    let list = Some(ListDesign { row: 2, last_row: 3, ..Default::default() });
+    let lists = vec![ListDesign { row: 2, last_row: 3, ..Default::default() }];
     let one = |at: &str, key: &str| (at.to_owned(), cell(vec![field(key, Format::default())]));
     let cells = [one("A2", "who/name"), one("B2", "who/address"), one("C2", "marks")].into();
     let mut design = Design {
-        sheets: vec![SheetDesign { name: "Table".into(), list, cells, ..Default::default() }],
+        sheets: vec![SheetDesign { name: "Table".into(), lists, cells, ..Default::default() }],
         ..Default::default()
     };
     // Two columns called "Score" would be a damaged file to Excel.
@@ -728,10 +728,10 @@ fn an_excel_table_keeps_one_name_for_each_column() {
 /// The sheet with headings in two levels and numbered columns.
 fn levels(keys: &[(&str, &str)]) -> Design {
     let one = |(at, key): &(&str, &str)| ((*at).to_owned(), cell(vec![field(key, Format::default())]));
-    let list = Some(ListDesign { row: 5, last_row: 5, ..Default::default() });
+    let lists = vec![ListDesign { row: 5, last_row: 5, ..Default::default() }];
     let cells = keys.iter().map(one).collect();
     Design {
-        sheets: vec![SheetDesign { name: "Levels".into(), list, cells, ..Default::default() }],
+        sheets: vec![SheetDesign { name: "Levels".into(), lists, cells, ..Default::default() }],
         ..Default::default()
     }
 }
@@ -779,4 +779,367 @@ fn an_added_column_has_a_heading_over_two_rows_and_a_number() {
     let numbers: Vec<&str> = (1..=9).map(|c| s.text(4, c)).collect();
     assert_eq!(numbers, ["१", "२", "३", "४", "५", "६", "७", "", "८"]);
     assert_eq!((s.text(5, 3), s.text(5, 7), s.text(5, 9)), ("40", "ठीक छ", "40"));
+}
+
+fn only(key: &str, op: FilterOp, value: &str) -> Vec<Filter> {
+    vec![Filter { key: key.into(), op, value: value.into() }]
+}
+
+/// The sheet with two tables: the first for one programme, the second for the other.
+fn two_lists() -> Design {
+    let view = sheets(TEMPLATE).swap_remove(5);
+    let layouts = find_layouts(&view);
+    assert_eq!(
+        layouts.iter().map(|l| (l.header, l.row, l.last_row)).collect::<Vec<_>>(),
+        [((5, 5), 6, 7), ((11, 11), 12, 12)]
+    );
+    let mut sheet = suggest_list(&view, &layouts[0], &schema());
+    let second = suggest_list(&view, &layouts[1], &schema());
+    assert_eq!(second.cells.keys().collect::<Vec<_>>(), ["A12", "B12", "C12"]);
+    sheet.cells.extend(second.cells);
+    sheet.lists.extend(second.lists);
+    sheet.lists[0].filters = only("who/program", FilterOp::Is, "water");
+    sheet.lists[1].filters = only("who/program", FilterOp::Is, "seed");
+    Design { sheets: vec![sheet], ..Default::default() }
+}
+
+fn column(sheet: &SheetView, col: u32, rows: std::ops::RangeInclusive<u32>) -> Vec<&str> {
+    rows.map(|r| sheet.text(r, col)).collect()
+}
+
+#[test]
+fn several_lists_have_conditions_of_their_own() {
+    let mut design = two_lists();
+    let sheet = &mut design.sheets[0];
+    let count = || vec![Part::Auto { what: Auto::Count, format: Format::default() }];
+    // Next to both titles, and at the top for all.
+    sheet.cells.insert("B2".into(), cell(count()));
+    sheet.cells.insert("B4".into(), CellContent { of_list: Some(6), ..cell(count()) });
+    sheet.cells.insert("B10".into(), CellContent { of_list: Some(12), ..cell(count()) });
+    // The order in which they were made does not matter.
+    sheet.lists.reverse();
+    sheet.lists[0].sort = vec![Sort { key: "budget".into(), descending: true }];
+    let mut rows = submissions();
+    // In neither of the lists.
+    rows[4]["who/program"] = json!("other");
+    rows.push(submission(6, "मीना", "seed", 6000, 10));
+    let (files, outcome) = run(&design, &rows);
+    assert_eq!((outcome.used, outcome.total), (5, 6));
+    let views = sheets(&files[0].bytes);
+    let s = &views[5];
+    // Two rows for two old ones; the second list has two more than the template.
+    assert_eq!(column(s, 2, 4..=8), ["2", "Name", "राम", "हरि & छोरा <प्रा.लि.>", ""]);
+    assert_eq!(column(s, 2, 10..=15), ["3", "Name", "मीना", "गीता", "सीता", ""]);
+    assert_eq!((column(s, 1, 12..=15), s.text(2, 2)), (vec!["1", "2", "3", "Total"], "5"));
+    // Each total is about its own list, and so is every share.
+    assert_eq!((s.text(8, 3), s.text(15, 3), s.text(17, 3)), ("4000", "12000", "16000"));
+    assert_eq!((column(s, 4, 6..=7), column(s, 4, 12..=12)), (vec!["0.25", "0.75"], vec!["0.5"]));
+    assert_eq!((s.text(19, 1), s.cell(19, 1).unwrap().span), ("Made by", Some((2, 1))));
+    assert_eq!(views[1].text(3, 2), "3", "other sheets count the second list");
+    let sheet = part_text(&files[0].bytes, "xl/worksheets/sheet6.xml");
+    for wanted in [r#"sqref="C6:C7""#, "$C6&gt;3000", r#"sqref="C12:C14""#, "$C12&gt;3000"] {
+        assert!(sheet.contains(wanted), "{wanted}: {sheet}");
+    }
+    assert!(!sheet.contains("old one"));
+    assert!(part_text(&files[0].bytes, "xl/workbook.xml").contains("$A$1:$D$19"), "print area");
+}
+
+#[test]
+fn the_first_list_moves_the_second_one() {
+    let mut design = two_lists();
+    let sheet = &mut design.sheets[0];
+    sheet.lists[0].filters.clear();
+    sheet.lists[1].filters = only("budget", FilterOp::AtLeast, "4000");
+    sheet.lists[1].group = Some(GroupDesign { by: "who/program".into(), head_row: None, foot_row: Some(13) });
+    sheet.cells.insert("D12".into(), cell(vec![field("photo", photo_format())]));
+    let mut rows = submissions();
+    for (i, name) in [(3, "wide4.jpg"), (4, "tall5.jpg")] {
+        rows[i]["photo"] = json!(name);
+        attached(&mut rows[i], name, "photo");
+    }
+    let (files, _) = run_with(&design, &rows, &picture);
+    let package = Package::open(&files[0].bytes).unwrap();
+    let views = Viewer::new(&package).unwrap().sheets_with_pictures(&package).unwrap();
+    let s = &views[5];
+    // Rows 6-10 replace 6-7, so everything after them is three rows further down.
+    assert_eq!((column(s, 1, 6..=11), s.text(11, 3)), (vec!["1", "2", "3", "4", "5", "Total"], "15000"));
+    // One group for each programme, with its own total.
+    assert_eq!(column(s, 2, 13..=19), ["", "Name", "श्याम", "", "गीता", "", ""]);
+    assert_eq!(column(s, 3, 15..=18), ["5000", "5000", "4000", "4000"]);
+    let mut at: Vec<(u32, u32)> = s.pictures.iter().map(|p| (p.row, p.col)).collect();
+    at.sort_unstable();
+    assert_eq!(at, [(15, 4), (17, 4)], "photos move along");
+    assert_eq!(s.text(22, 1), "Made by");
+}
+
+#[test]
+fn a_list_without_entries_leaves_the_other_alone() {
+    let (files, outcome) = run(&two_lists(), &submissions()[..1]);
+    let s = &sheets(&files[0].bytes)[5];
+    assert_eq!(outcome.used, 1);
+    assert_eq!((s.text(6, 2), s.text(7, 1), s.text(7, 3)), ("राम", "Total", "1000"));
+    assert_eq!((s.text(10, 2), s.text(11, 2), s.text(12, 1), s.text(12, 3)), ("Name", "", "Total", "0"));
+    // Nobody in either of them: there is no file.
+    let mut design = two_lists();
+    design.sheets[0].lists.iter_mut().for_each(|l| l.filters = only("budget", FilterOp::AtLeast, "99999"));
+    assert!(run(&design, &submissions()).0.is_empty());
+}
+
+#[test]
+fn lists_do_not_share_rows() {
+    let mut design = two_lists();
+    design.sheets[0].lists[0].last_row = 12;
+    let schema = schema();
+    let rows = submissions();
+    let source = Source {
+        template: TEMPLATE,
+        report_name: "Office",
+        design: &design,
+        schema: &schema,
+        submissions: &rows,
+        linked: &[],
+        today: "2026-12-29".parse().unwrap(),
+        nepal: false,
+        photos: &|_| None,
+    };
+    let error = build(&source, |_, _| Ok(true)).unwrap_err().to_string();
+    assert!(error.contains("row 6 and row 12"), "{error}");
+}
+
+#[test]
+fn a_column_is_left_out_when_no_list_needs_it() {
+    let mut design = two_lists();
+    let sheet = &mut design.sheets[0];
+    // In place of the shares.
+    let phone = cell(vec![field("who/phone", Format::default())]);
+    for at in ["D6", "D12"] {
+        sheet.cells.insert(at.into(), phone.clone());
+    }
+    let nobody = without(&["who/phone"], submissions());
+    let columns = |design: &Design, rows: &[Value]| {
+        let files = run_asked(design, &["who/phone"], rows);
+        let view = sheets(&files[0].bytes).swap_remove(5);
+        // Three rows in the first list instead of two, so the second heading is one further down.
+        (view.columns.len(), view.text(5, 4).to_owned(), view.text(12, 4).to_owned())
+    };
+    assert_eq!(columns(&design, &nobody), (3, "".into(), "".into()));
+    // Someone in the second list was asked, so both keep it.
+    let mut one = nobody.clone();
+    one[1]["who/phone"] = json!("9800000000");
+    assert_eq!(columns(&design, &one), (4, "Share".into(), "Share".into()));
+    // Nothing goes into it in the second list, where its heading waits for someone with a pen.
+    design.sheets[0].cells.remove("D12");
+    assert_eq!(columns(&design, &nobody).0, 4);
+}
+
+/// The sheet with tables that grow to the right: one for each programme, and one that grows down
+/// between them.
+fn to_the_right() -> Design {
+    let view = sheets(TEMPLATE).swap_remove(6);
+    let first = suggest_across(&view, 5, None, &schema());
+    let last = suggest_across(&view, 17, Some(2), &schema());
+    let down = find_layouts(&view).into_iter().find(|l| l.row == 12).expect("the table between them");
+    let mut sheet = suggest_list(&view, &down, &schema());
+    let places = |s: &SheetDesign| s.lists.iter().map(|l| (l.row, l.last_row, l.across.unwrap())).collect::<Vec<_>>();
+    assert_eq!(places(&first), [(3, 7, Across { col: 2, last_col: 3, ..Default::default() })]);
+    assert_eq!(places(&last), [(16, 18, Across { col: 2, last_col: 2, ..Default::default() })]);
+    for (part, program) in [(first, "water"), (last, "seed")] {
+        sheet.cells.extend(part.cells);
+        sheet.lists.extend(part.lists);
+        sheet.lists.last_mut().unwrap().filters = only("who/program", FilterOp::Is, program);
+    }
+    // The form has a longer name for it.
+    sheet.cells.insert("B4".into(), cell(vec![field("who/name", Format::default())]));
+    sheet.cells.insert("B17".into(), cell(vec![field("who/name", Format::default())]));
+    for at in ["B5", "B18"] {
+        sheet.cells.insert(at.into(), cell(vec![field("budget", Format::default())]));
+    }
+    sheet.cells.insert("B6".into(), cell(vec![field("marks", Format::default())]));
+    let texts = |at: &str| sheet.cells[at].parts.clone();
+    let number = Part::Auto { what: Auto::RowNumber, format: Format::default() };
+    assert_eq!(texts("B3"), [Part::Text { text: "Person ".into() }, number.clone()]);
+    assert_eq!(texts("B16"), texts("B3"));
+    Design { sheets: vec![sheet], ..Default::default() }
+}
+
+fn row(sheet: &SheetView, row: u32, cols: std::ops::RangeInclusive<u32>) -> Vec<&str> {
+    cols.map(|c| sheet.text(row, c)).collect()
+}
+
+#[test]
+fn a_list_grows_to_the_right() {
+    let mut design = to_the_right();
+    let sheet = &mut design.sheets[0];
+    sheet.lists.retain(|l| l.row == 3);
+    sheet.cells.retain(|at, _| ["B3", "B4", "B5", "B6"].contains(&at.as_str()));
+    // Under the old total: it moves along.
+    sheet.cells.insert("D4".into(), cell(vec![Part::Auto { what: Auto::Count, format: Format::default() }]));
+    sheet.lists[0].filters.clear();
+    let (files, outcome) = run(&design, &submissions());
+    assert_eq!(outcome.used, 5);
+    let views = sheets(&files[0].bytes);
+    let s = &views[6];
+    assert_eq!(row(s, 3, 1..=8), ["Details", "Person 1", "Person 2", "Person 3", "Person 4", "Person 5", "Total", ""]);
+    assert_eq!(row(s, 4, 1..=7), ["Name", "राम", "सीता", "हरि & छोरा <प्रा.लि.>", "गीता", "श्याम", "5"]);
+    assert_eq!(row(s, 5, 1..=7), ["Budget", "1000", "2000", "3000", "4000", "5000", "15000"]);
+    // The average, and a share that each has worked out of its own column.
+    assert_eq!((s.text(6, 7), s.text(7, 4), s.text(7, 7)), ("60", "0.2", ""));
+    assert!(s.cell(5, 6).unwrap().style == s.cell(5, 2).unwrap().style && s.cell(7, 6).unwrap().formula);
+    // Only its own rows move; the title over it is as wide as the table.
+    assert_eq!((s.text(9, 1), s.text(9, 4), s.text(13, 3)), ("Made by", "Approved by", "0"));
+    assert_eq!(s.cell(1, 1).unwrap().span, Some((7, 1)));
+    assert_eq!(views[1].text(4, 2), "5", "other sheets count it");
+    let xml = part_text(&files[0].bytes, "xl/worksheets/sheet7.xml");
+    for wanted in [r#"sqref="B5:F5""#, "B$5&gt;3000", r#"sqref="B6:F6""#] {
+        assert!(xml.contains(wanted), "{wanted}: {xml}");
+    }
+    assert!(!xml.contains("old one"));
+    assert!(part_text(&files[0].bytes, "xl/workbook.xml").contains("$A$1:$G$20"), "print area");
+    let notes = Package::open(&files[0].bytes).unwrap();
+    let notes: Vec<&str> = notes.names().filter(|n| n.contains("comment") && n.ends_with(".xml")).collect();
+    assert!(notes.iter().any(|n| part_text(&files[0].bytes, n).contains(r#"ref="G5""#)), "{notes:?}");
+    // Something else stands in these columns, so they get wide enough for a name and never narrower.
+    let wide = widths(s);
+    assert!((1..6).all(|c| wide[c] >= wide[1]), "{wide:?}");
+}
+
+#[test]
+fn lists_to_the_right_share_a_sheet_with_others() {
+    let mut design = to_the_right();
+    let sheet = &mut design.sheets[0];
+    sheet.cells.insert("B6".into(), cell(vec![field("photo", photo_format())]));
+    sheet.cells.insert("B17".into(), cell(vec![field("photo", photo_format())]));
+    // The order in which they were made does not matter.
+    sheet.lists.reverse();
+    let mut rows = submissions();
+    for (i, name) in [(1, "wide2.jpg"), (4, "tall5.jpg")] {
+        rows[i]["photo"] = json!(name);
+        attached(&mut rows[i], name, "photo");
+    }
+    let (files, outcome) = run_with(&design, &rows, &picture);
+    assert_eq!(outcome.used, 5);
+    let package = Package::open(&files[0].bytes).unwrap();
+    let views = Viewer::new(&package).unwrap().sheets_with_pictures(&package).unwrap();
+    let s = &views[6];
+    assert_eq!(row(s, 5, 1..=6), ["Budget", "1000", "3000", "5000", "9000", ""]);
+    // The one between them has five rows instead of one, so the last is four rows further down.
+    assert_eq!(column(s, 3, 11..=17), ["Budget", "1000", "2000", "3000", "4000", "5000", "15000"]);
+    assert_eq!(
+        (row(s, 20, 1..=3), row(s, 22, 1..=4)),
+        (vec!["Details", "Person 1", "Person 2"], vec!["Budget", "2000", "4000", ""])
+    );
+    assert_eq!((s.text(24, 1), s.text(24, 2)), ("Together", "30000"));
+    let mut at: Vec<(u32, u32)> = s.pictures.iter().map(|p| (p.row, p.col)).collect();
+    at.sort_unstable();
+    assert_eq!(at, [(6, 4), (21, 2)], "photos are where their people are");
+    // The other tables keep their columns, so the title does too.
+    assert_eq!((s.cell(1, 1).unwrap().span, s.text(9, 4)), (Some((4, 1)), "Approved by"));
+}
+
+#[test]
+fn groups_next_to_each_other_have_their_own_total() {
+    let mut design = to_the_right();
+    let sheet = &mut design.sheets[0];
+    sheet.lists.retain(|l| l.row == 3);
+    let list = &mut sheet.lists[0];
+    list.filters.clear();
+    list.group = Some(GroupDesign { by: "who/program".into(), ..Default::default() });
+    list.across.as_mut().unwrap().foot_col = Some(4);
+    sheet.cells.retain(|at, _| ["B3", "B4", "B5"].contains(&at.as_str()));
+    sheet.cells.insert("D3".into(), cell(vec![field("who/program", Format::default())]));
+    let (files, _) = run(&design, &submissions());
+    let s = &sheets(&files[0].bytes)[6];
+    let heads = ["Person 1", "Person 2", "Person 3", "सिंचाई", "Person 4", "Person 5", "बीउ", ""];
+    assert_eq!(row(s, 3, 2..=9), heads);
+    assert_eq!(row(s, 5, 2..=8), ["1000", "3000", "5000", "9000", "2000", "4000", "6000"]);
+}
+
+#[test]
+fn a_list_to_the_right_without_entries_or_lines() {
+    let mut design = to_the_right();
+    let sheet = &mut design.sheets[0];
+    sheet.lists.retain(|l| l.row != 12);
+    sheet.cells.retain(|at, _| !at.ends_with("12"));
+    // The first ends in E now and the second in B, which a title over both goes by.
+    let (files, _) = run(&design, &submissions());
+    assert_eq!(sheets(&files[0].bytes)[6].cell(1, 1).unwrap().span, Some((5, 1)));
+    assert!(part_text(&files[0].bytes, "xl/workbook.xml").contains("$A$1:$E$20"), "nothing empty is printed");
+    let (files, _) = run(&design, &submissions()[..1]);
+    let s = &sheets(&files[0].bytes)[6];
+    // One entry for two old ones, and an empty column for nobody.
+    assert_eq!((row(s, 4, 1..=3), s.text(5, 3)), (vec!["Name", "राम", ""], "1000"));
+    assert_eq!((row(s, 16, 1..=3), row(s, 17, 1..=2)), (vec!["Details", "", ""], vec!["Name", ""]));
+    // A sheet where nothing is drawn yet.
+    let view = &sheets(TEMPLATE)[3];
+    let mut plain = suggest_across(view, 1, Some(2), &schema());
+    assert_eq!(plain.lists.iter().map(|l| (l.row, l.last_row)).collect::<Vec<_>>(), [(1, 2)]);
+    plain.cells = [("B1".into(), cell(vec![field("who/name", Format::default())]))].into();
+    let (files, _) = run(&Design { sheets: vec![plain], ..Default::default() }, &submissions()[..2]);
+    assert_eq!(row(&sheets(&files[0].bytes)[3], 1, 1..=4), ["Name", "राम", "सीता", ""]);
+}
+
+#[test]
+fn an_excel_table_does_not_grow_to_the_right() {
+    let across = Across { col: 2, last_col: 2, ..Default::default() };
+    let list = ListDesign { row: 1, last_row: 3, across: Some(across), ..Default::default() };
+    let name = cell(vec![field("who/name", Format::default())]);
+    let sheet =
+        SheetDesign { name: "Table".into(), lists: vec![list], cells: [("B2".into(), name)].into(), added: vec![] };
+    let design = Design { sheets: vec![sheet], ..Default::default() };
+    let (schema, rows) = (schema(), submissions());
+    let source = Source {
+        template: TEMPLATE,
+        report_name: "Office",
+        design: &design,
+        schema: &schema,
+        submissions: &rows,
+        linked: &[],
+        today: "2026-12-29".parse().unwrap(),
+        nepal: false,
+        photos: &|_| None,
+    };
+    let error = build(&source, |_, _| Ok(true)).unwrap_err().to_string();
+    assert!(error.contains("Convert to Range"), "{error}");
+}
+
+#[test]
+fn a_list_to_the_right_follows_columns_that_come_and_go() {
+    // A new column between the titles and the entries. All addresses count it.
+    let mut design = to_the_right();
+    let sheet = &mut design.sheets[0];
+    sheet.lists.retain(|l| l.row == 3);
+    let across = sheet.lists[0].across.as_mut().unwrap();
+    (across.col, across.last_col) = (3, 4);
+    sheet.added = vec![AddedColumn { col: 2, like_next: false }];
+    let name = cell(vec![field("who/name", Format::default())]);
+    sheet.cells = [("B4".into(), words("full")), ("C4".into(), name)].into();
+    let (files, _) = run(&design, &submissions());
+    let s = &sheets(&files[0].bytes)[6];
+    assert_eq!(row(s, 4, 1..=6), ["Name", "full", "राम", "हरि & छोरा <प्रा.लि.>", "श्याम", ""]);
+    assert_eq!((s.text(3, 6), s.cell(5, 6).unwrap().formula), ("Total", true));
+
+    // The table between them leaves out its columns, but none that the others have entries in.
+    let mut design = to_the_right();
+    let sheet = &mut design.sheets[0];
+    sheet.lists[0].skip_unasked = true;
+    let phone = cell(vec![field("who/phone", Format::default())]);
+    sheet.cells.insert("D12".into(), phone.clone());
+    let left = |design: &Design| {
+        let files = run_asked(design, &["who/phone"], &without(&["who/phone"], submissions()));
+        let view = sheets(&files[0].bytes).swap_remove(6);
+        (row(&view, 11, 1..=4).join(" "), row(&view, 5, 1..=5).join(" "))
+    };
+    assert_eq!(left(&design), ("No Name Budget Share".into(), "Budget 1000 3000 5000 9000".into()));
+    // One before their entries goes, and they move along.
+    let sheet = &mut design.sheets[0];
+    sheet.cells.retain(|at, _| !["A12", "D12"].contains(&at.as_str()));
+    sheet.added = vec![AddedColumn { col: 1, like_next: true }];
+    let cells = std::mem::take(&mut sheet.cells).into_iter();
+    let next = |at: String| at.replacen('C', "D", 1).replacen('B', "C", 1);
+    sheet.cells = cells.map(|(at, content)| (next(at), content)).collect();
+    sheet.cells.insert("A12".into(), phone);
+    for across in sheet.lists.iter_mut().filter_map(|l| l.across.as_mut()) {
+        (across.col, across.last_col) = (across.col + 1, across.last_col + 1);
+    }
+    assert_eq!(left(&design), ("No Name Budget Share".into(), "Budget 1000 3000 5000 9000".into()));
 }

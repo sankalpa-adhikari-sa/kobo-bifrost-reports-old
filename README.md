@@ -16,6 +16,8 @@ What a report can also do:
 | You want | Where |
 | --- | --- |
 | Only some submissions, another order, or a part for each project | **List** |
+| Several lists on one sheet, each with its own conditions, such as suitable and not suitable applications | **Start another list** in **List**, or drag a question onto the headings of the other table |
+| One column for each submission, from left to right, instead of one row | **Each new entry goes** in **List** |
 | Only the newest submission of each person | **List** |
 | One row for each household member, or for each entry of any repeating group | **List** |
 | One file for each submission, district or project | **File** |
@@ -46,6 +48,7 @@ In the Word file, put everything that changes in square brackets, such as `[Appl
 | Another answer, a fixed text or a calculation in a blank | Click the blank |
 | To say what a table or chapter is repeated for | Click the label above it |
 | Only some submissions, such as one month or one project | **Submissions**, or the page that opens before a file is made |
+| Only some submissions in one table or chapter, and others in the next | Click the label above it, then **Submissions** |
 | To leave out a line you do not need this time | **Leave this line out** on that page |
 
 A template can bring its own calculation: select the blank's content control in Word, open **Properties** on the **Developer** tab, and write it as the **Tag**, such as `=[Total cost]*50%`.

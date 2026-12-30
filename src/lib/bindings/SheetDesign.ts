@@ -3,7 +3,11 @@ import type { AddedColumn } from "./AddedColumn";
 import type { CellContent } from "./CellContent";
 import type { ListDesign } from "./ListDesign";
 
-export type SheetDesign = { name: string, list: ListDesign | null, 
+export type SheetDesign = { name: string, 
+/**
+ * They stand under each other, each in rows of its own.
+ */
+lists: Array<ListDesign>, 
 /**
  * By cell address in the template: `C7`.
  */

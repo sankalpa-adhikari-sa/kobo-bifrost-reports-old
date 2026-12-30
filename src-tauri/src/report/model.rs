@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
+
+use crate::xlsx::Block;
+use crate::xlsx::refs::CellRef;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -69,6 +72,8 @@ impl WordDesign {
 #[ts(export)]
 pub struct PartDesign {
     pub each: Each,
+    /// Which of the submissions around it: those of the file, or of the part it is in.
+    pub filters: Vec<Filter>,
     /// For different answers: the one most submissions have comes first.
     pub most_first: bool,
     /// Photos to show when nobody chose any.
@@ -127,11 +132,28 @@ pub struct Link {
 #[ts(export)]
 pub struct SheetDesign {
     pub name: String,
-    pub list: Option<ListDesign>,
+    /// They stand under each other, each in rows of its own.
+    #[serde(alias = "list", deserialize_with = "one_or_more")]
+    pub lists: Vec<ListDesign>,
     /// By cell address in the template: `C7`.
     pub cells: BTreeMap<String, CellContent>,
     /// Columns that are not in the file itself. All addresses here count them.
     pub added: Vec<AddedColumn>,
+}
+
+/// Up to version 0.1.1 a sheet had one list, or none.
+fn one_or_more<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<ListDesign>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Lists {
+        More(Vec<ListDesign>),
+        One(Box<ListDesign>),
+    }
+    Ok(match Option::<Lists>::deserialize(from)? {
+        None => vec![],
+        Some(Lists::One(list)) => vec![*list],
+        Some(Lists::More(lists)) => lists,
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -148,10 +170,12 @@ pub struct AddedColumn {
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct ListDesign {
-    /// The row written once per submission.
+    /// The row written once per submission. In a list that grows to the right: its first row.
     pub row: u32,
-    /// The last row of old entries, replaced by the new ones.
+    /// The last row of old entries, replaced by the new ones. To the right: the last row it has.
     pub last_row: u32,
+    /// It grows to the right: every submission gets a column instead of a row.
+    pub across: Option<Across>,
     pub group: Option<GroupDesign>,
     /// Write a row for every entry of this repeating group instead of every submission.
     pub repeat: Option<String>,
@@ -164,13 +188,28 @@ pub struct ListDesign {
     pub skip_unasked: bool,
 }
 
+/// The columns of a list that grows to the right. 3 is C.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct Across {
+    /// The column written once per submission.
+    pub col: u32,
+    /// The last column of old entries, replaced by the new ones.
+    pub last_col: u32,
+    /// With groups: the first column of what stands before each of them, left of the list's column.
+    pub head_col: Option<u32>,
+    /// The last column of what stands after each of them, such as a subtotal.
+    pub foot_col: Option<u32>,
+}
+
 /// Entries put together under a heading that repeats.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct GroupDesign {
     pub by: String,
-    /// First row of the heading, above the list's row.
+    /// First row of the heading, above the list's row. A list to the right has columns for it.
     pub head_row: Option<u32>,
     /// Last row of the subtotal, under the list's last row.
     pub foot_row: Option<u32>,
@@ -213,9 +252,18 @@ pub struct Sort {
 #[ts(export)]
 pub struct CellContent {
     pub parts: Vec<Part>,
+    /// Outside of the lists of a sheet with several: the row of the one it is about. Without it, or
+    /// when that list is gone, it is about all of them together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub of_list: Option<u32>,
 }
 
 impl CellContent {
+    pub fn of(parts: Vec<Part>) -> Self {
+        Self { parts, of_list: None }
+    }
+
     /// A photo needs the cell for itself; next to text only its file name can be written.
     pub fn shows_photo(&self) -> bool {
         matches!(self.parts.as_slice(), [Part::Field { format, .. }] if format.photo)
@@ -416,6 +464,71 @@ impl<'a> From<&'a WordDesign> for Choice<'a> {
     }
 }
 
+impl SheetDesign {
+    /// Its lists from top to bottom. No two have a row in common, so the first row is what one is
+    /// known by.
+    pub fn in_order(&self) -> Vec<&ListDesign> {
+        let mut lists: Vec<&ListDesign> = self.lists.iter().collect();
+        lists.sort_by_key(|l| l.row);
+        lists
+    }
+}
+
+/// What a cell of the template is to a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spot {
+    Outside,
+    /// Written for every entry. With its column, or its row in a list that grows to the right.
+    Entry(u32),
+    /// In the heading or the subtotal of a group.
+    Group,
+    /// An old entry.
+    Old,
+}
+
+impl ListDesign {
+    /// Its rows in the template, with the heading and the subtotal of its groups; its columns when it
+    /// grows to the right.
+    pub fn block(&self) -> Block {
+        let group = self.group.as_ref().filter(|g| !g.by.is_empty());
+        match &self.across {
+            None => Block {
+                head: group.and_then(|g| g.head_row),
+                row: self.row,
+                last: self.last_row.max(self.row),
+                foot: group.and_then(|g| g.foot_row),
+            },
+            Some(across) => Block {
+                head: across.head_col.filter(|_| group.is_some()),
+                row: across.col,
+                last: across.last_col.max(across.col),
+                foot: across.foot_col.filter(|_| group.is_some()),
+            },
+        }
+    }
+
+    /// The first and last row it has.
+    pub fn rows(&self) -> (u32, u32) {
+        let block = self.block();
+        if self.across.is_some() { (self.row, self.last_row.max(self.row)) } else { (block.start(), block.end()) }
+    }
+
+    pub fn spot(&self, at: CellRef) -> Spot {
+        let block = self.block();
+        let (first, last) = self.rows();
+        let (along, key) = if self.across.is_some() { (at.col, at.row) } else { (at.row, at.col) };
+        if !(first..=last).contains(&at.row) || !(block.start()..=block.end()).contains(&along) {
+            Spot::Outside
+        } else if along == block.row {
+            Spot::Entry(key)
+        } else if (block.row..=block.last).contains(&along) {
+            Spot::Old
+        } else {
+            Spot::Group
+        }
+    }
+}
+
 impl Design {
     fn contents(&self) -> impl Iterator<Item = &CellContent> {
         let word = self.word.iter().flat_map(|w| w.blanks.values());
@@ -434,7 +547,7 @@ impl Design {
 
     /// The conditions, orders and "newest only" of its lists.
     pub fn choices(&self) -> Vec<Choice<'_>> {
-        let sheets = self.sheets.iter().filter_map(|s| s.list.as_ref()).map(Choice::from);
+        let sheets = self.sheets.iter().flat_map(|s| &s.lists).map(Choice::from);
         sheets.chain(self.word.iter().map(Choice::from)).collect()
     }
 
@@ -458,9 +571,10 @@ impl Design {
             keys.extend(list.sort.iter().map(|s| s.key.as_str()));
             keys.extend(list.newest_per);
         }
-        let lists = self.sheets.iter().filter_map(|s| s.list.as_ref());
+        let lists = self.sheets.iter().flat_map(|s| &s.lists);
         keys.extend(lists.filter_map(|l| l.group.as_ref()).map(|g| g.by.as_str()));
         for part in self.word.iter().flat_map(|w| w.parts.values()) {
+            keys.extend(part.filters.iter().map(|f| f.key.as_str()));
             if let Each::Value { key } = &part.each {
                 keys.push(key);
             }
@@ -473,5 +587,55 @@ impl Design {
         keys.sort_unstable();
         keys.dedup();
         keys
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_setup_from_before_there_were_several_lists() {
+        let rows = |json: &str| {
+            let sheet: SheetDesign = serde_json::from_str(json).unwrap();
+            assert!(sheet.lists.iter().all(|l| l.across.is_none()));
+            sheet.lists.iter().map(|l| (l.row, l.last_row)).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(r#"{"name": "a", "list": {"row": 7, "lastRow": 9}, "cells": {}}"#), [(7, 9)]);
+        assert!(rows(r#"{"name": "a", "list": null}"#).is_empty() && rows(r#"{"name": "a"}"#).is_empty());
+        let two = SheetDesign {
+            lists: [7, 14].map(|row| ListDesign { row, last_row: row, ..Default::default() }).into(),
+            ..Default::default()
+        };
+        assert_eq!(rows(&serde_json::to_string(&two).unwrap()), [(7, 7), (14, 14)]);
+    }
+
+    #[test]
+    fn knows_what_a_cell_is_to_a_list() {
+        let spots = |list: &ListDesign, cells: &[&str]| {
+            cells.iter().map(|c| list.spot(CellRef::parse(c).unwrap())).collect::<Vec<_>>()
+        };
+        let group = Some(GroupDesign { by: "x".into(), head_row: Some(5), foot_row: None });
+        let down = ListDesign { row: 6, last_row: 7, group: group.clone(), ..Default::default() };
+        assert_eq!(
+            spots(&down, &["C4", "C5", "C6", "C7", "C8"]),
+            [Spot::Outside, Spot::Group, Spot::Entry(3), Spot::Old, Spot::Outside]
+        );
+        let across = Across { col: 3, last_col: 4, head_col: None, foot_col: Some(5) };
+        let right = ListDesign { row: 6, last_row: 9, group, across: Some(across), ..Default::default() };
+        assert_eq!(
+            spots(&right, &["B6", "C5", "C6", "C9", "C10", "D9", "E6", "F6"]),
+            [
+                Spot::Outside,
+                Spot::Outside,
+                Spot::Entry(6),
+                Spot::Entry(9),
+                Spot::Outside,
+                Spot::Old,
+                Spot::Group,
+                Spot::Outside
+            ]
+        );
+        assert_eq!((down.rows(), right.rows()), ((5, 7), (6, 9)));
     }
 }

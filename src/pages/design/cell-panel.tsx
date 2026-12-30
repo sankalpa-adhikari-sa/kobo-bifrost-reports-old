@@ -3,10 +3,11 @@ import { MousePointerClick } from "lucide-react"
 
 import { useNepal } from "@/components/country"
 import { Button } from "@/components/ui/button"
+import { Field, Select } from "@/components/ui/controls"
 import { Notice } from "@/components/ui/feedback"
 import type { Auto } from "@/lib/bindings/Auto"
-import { cellAt, setCell, zoneOf } from "@/lib/design"
-import { cellName, parseCell } from "@/lib/format"
+import { cellAt, placeOf, setCell, setParts, titleBeside, zoneOf } from "@/lib/design"
+import { cellName, columnName, parseCell } from "@/lib/format"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
 import { ColumnTools, isInColumn } from "./column-tools"
@@ -16,7 +17,8 @@ import { PartsEditor } from "./parts-editor"
 export function CellPanel() {
   const { change } = useEditor()
   const editor = useSheet()
-  const { cell, sheet, view, layout } = editor
+  const nepal = useNepal()
+  const { cell, sheet, view, list, table } = editor
   if (!cell) {
     return (
       <div {...stylex.props(styles.none)}>
@@ -25,16 +27,15 @@ export function CellPanel() {
       </div>
     )
   }
-  const nepal = useNepal()
   const { row, col } = parseCell(cell)
-  const list = sheet.list
-  const zone = zoneOf(list, row)
+  const zone = zoneOf(sheet.lists, row, col)
+  const across = list?.across
   const parts = sheet.cells[cell]?.parts ?? []
   const inFile = cellAt(view, row, col)
   // The words above the column, or before the cell, tell people more than "C9".
   const inColumn = isInColumn(editor, row, col)
-  const heading = layout && inColumn ? headingOf(editor, layout.header, col) : ""
-  const title = zone === "list" || zone === "old" ? heading : ""
+  const heading = table && inColumn ? headingOf(editor, table.header, col) : ""
+  const title = zone !== "list" && zone !== "old" ? "" : across ? titleBeside(view, row, across.col) : heading
   const grouped = !!list?.group
   const letters: Auto[] = nepal ? ["groupLatin", "groupLetter"] : ["groupLatin"]
   const autos: Auto[] =
@@ -43,6 +44,9 @@ export function CellPanel() {
       : zone === "head" || zone === "foot"
         ? [...letters, "groupNumber", "count", "today"]
         : ["today", "count"]
+  // Today is today for everybody.
+  const isAbout = zone === "fixed" && sheet.lists.length > 1 && parts.some((p) => p.kind === "field" || (p.kind === "auto" && p.what !== "today"))
+  const about = sheet.lists.some((l) => l.row === sheet.cells[cell]?.ofList) ? String(sheet.cells[cell]?.ofList) : ""
   return (
     <div {...stylex.props(styles.panel)}>
       <div>
@@ -51,15 +55,15 @@ export function CellPanel() {
           {title && <span {...stylex.props(styles.heading)}> {title}</span>}
         </h3>
         <p {...stylex.props(styles.text)}>
-          {zone === "list" && "Written again in every row of the list."}
-          {zone === "head" && "Part of the heading above every group."}
-          {zone === "foot" && "Part of the rows under every group."}
+          {zone === "list" && `Written again in every ${across ? "column" : "row"} of the list.`}
+          {zone === "head" && `Part of the heading ${across ? "before" : "above"} every group.`}
+          {zone === "foot" && `Part of the ${across ? "columns after" : "rows under"} every group.`}
           {zone === "fixed" && "Written once in the file."}
           {zone === "old" && "An old entry. The list replaces it."}
         </p>
       </div>
       {zone === "old" ? (
-        <Notice>Set up the list in row {list?.row}. The rows under it are filled the same way.</Notice>
+        <Notice>{across ? `Set up the list in column ${columnName(across.col)}. The columns after it are filled the same way.` : `Set up the list in row ${list?.row}. The rows under it are filled the same way.`}</Notice>
       ) : (
         <>
           <PartsEditor
@@ -67,8 +71,17 @@ export function CellPanel() {
             parts={parts}
             many={zone !== "list"}
             autos={autos}
-            onChange={(next, tag) => change((d) => setCell(d, sheet.name, cell, { parts: next }), tag && `${cell}-${tag}`)}
+            onChange={(next, tag) => change((d) => setParts(d, sheet.name, cell, next), tag && `${cell}-${tag}`)}
           />
+          {isAbout && (
+            <Field label="From the submissions in">
+              <Select
+                value={about}
+                onChange={(row) => change((d) => setCell(d, sheet.name, cell, { parts, ...(row && { ofList: Number(row) }) }))}
+                options={[{ value: "", label: "All lists of this sheet" }, ...sheet.lists.map((l) => ({ value: String(l.row), label: `The list in ${placeOf(l)}` }))]}
+              />
+            </Field>
+          )}
           {parts.length === 0 && inFile?.formula && <Notice>There is a formula here. It keeps working, also when the list gets longer.</Notice>}
           {parts.length === 0 && !inFile?.formula && inFile?.text && zone !== "list" && (
             <p {...stylex.props(styles.text)}>Now in the file: “{inFile.text}”. It stays unless you add something.</p>

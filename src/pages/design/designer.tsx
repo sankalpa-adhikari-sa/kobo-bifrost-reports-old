@@ -17,11 +17,12 @@ import { api, queries } from "@/lib/api"
 import type { Auto } from "@/lib/bindings/Auto"
 import type { Design } from "@/lib/bindings/Design"
 import type { FormDetail } from "@/lib/bindings/FormDetail"
+import type { Layout } from "@/lib/bindings/Layout"
 import type { Part } from "@/lib/bindings/Part"
 import type { Preview } from "@/lib/bindings/Preview"
 import type { Report } from "@/lib/bindings/Report"
-import { addColumn, changeSheet, drop, landing, moveCell, removeColumn, setCell, setList, sheetIn, whereUsed, zoneOf } from "@/lib/design"
-import { cellName, parseCell } from "@/lib/format"
+import { addColumn, around, changeSheet, columnZone, drop, landing, listAcross, listAt, listWith, moveCell, placeOf, removeColumn, rowZone, setCell, setList, setParts, sheetIn, startList as startIn, whereUsed, zoneOf } from "@/lib/design"
+import { capital, cellName, columnName, parseCell } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { AskClaude } from "./ask-claude"
@@ -33,6 +34,7 @@ import { FilePanel } from "./file-panel"
 import { BottomBar, Frame, Result, Settings, useSetup, useZoom } from "./frame"
 import { ListPanel } from "./list-panel"
 import { QuestionList } from "./question-list"
+import { where } from "./rules"
 import { WordDesigner } from "./word-designer"
 
 const route = getRouteApi("/reports/$id/design")
@@ -73,6 +75,8 @@ const tabs: { value: Tab; label: string }[] = [
 const always: Auto[] = ["rowNumber", "count", "today"]
 const inGroups: Auto[] = ["rowNumber", "numberInGroup", "groupNumber", "groupLatin", "groupLetter", "count", "today"]
 
+const noTables: readonly Layout[] = []
+
 function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   const { id } = report.info
   const nepal = useNepal()
@@ -88,9 +92,10 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   const [zoom, changeZoom] = useZoom("zoom", 0.8)
 
   const view = sheets.find((s) => s.name === sheetName) ?? sheets[0]
-  const layout = drawn.layouts[drawn.sheets.findIndex((s) => s.name === view?.name)] ?? null
+  const tables = drawn.layouts[drawn.sheets.findIndex((s) => s.name === view?.name)] ?? noTables
   const sheet = useMemo(() => sheetIn(design, view?.name ?? ""), [design, view?.name])
   const cell = selected ? cellName(selected.row, selected.col) : null
+  const { list, table } = around(sheet, tables, selected?.row ?? null)
 
   const used = useMemo(() => {
     const cells = whereUsed(sheet)
@@ -105,30 +110,39 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   /** Puts something into a cell, then writes it the way the old entries there are written. */
   const place = (part: Part, at: Place) => {
     if (!view) return
-    const done = drop(design, view, layout, at, part)
+    const done = drop(design, view, tables, at, part)
     let next = done.design
     const target = parseCell(done.cell)
-    const list = sheetIn(next, view.name).list
-    const inList = zoneOf(list, target.row) === "list"
+    const { lists } = sheetIn(next, view.name)
+    const own = listWith(lists, target.row, target.col)
+    if (own && sheet.lists.length > 0 && lists.length > sheet.lists.length) {
+      toast.done(`Another list starts in row ${own.row}`, { description: "Under “List” you can choose which submissions go into it." })
+    }
     const question = part.kind === "field" ? catalog.byKey.get(part.key) : undefined
     const repeat = question?.field.repeat
-    if (inList && repeat && !list?.repeat && !question.key.includes(":")) {
-      next = setList(next, view.name, { repeat })
+    if (own && repeat && !own.repeat && !question.key.includes(":")) {
+      next = setList(next, view.name, own.row, { repeat })
       const title = catalog.groups.find((g) => g.questions.includes(question))?.title
-      toast.done(`The list now has one row for every entry of “${title}”`)
+      toast.done(`The list now has one ${own.across ? "column" : "row"} for every entry of “${title}”`)
     }
     change(() => next)
     select(target)
     if (!question) return
-    const rows: [number, number] = inList && list ? [list.row, list.lastRow] : [target.row, target.row]
+    const rows: [number, number] = own && !own.across ? [own.row, own.lastRow] : [target.row, target.row]
+    const cols: [number, number] = own?.across ? [own.across.col, own.across.lastCol] : [target.col, target.col]
     api
-      .suggestFormat(id, view.name, rows, target.col, question.formUid, question.field.key)
+      .suggestFormat(id, view.name, rows, cols, question.formUid, question.field.key)
       .then((format) =>
         amend((d) => {
           const content = sheetIn(d, view.name).cells[done.cell]
           // Not when it was changed in the meantime.
           if (!content?.parts.includes(part)) return d
-          return setCell(d, view.name, done.cell, { parts: content.parts.map((p) => (p === part && p.kind === "field" ? { ...p, format } : p)) })
+          return setParts(
+            d,
+            view.name,
+            done.cell,
+            content.parts.map((p) => (p === part && p.kind === "field" ? { ...p, format } : p)),
+          )
         }),
       )
       .catch(() => {})
@@ -142,7 +156,7 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
 
   const move = (from: string, at: Place) => {
     if (!view) return
-    const moved = moveCell(design, view, layout, from, at)
+    const moved = moveCell(design, view, tables, from, at)
     change(() => moved.design)
     select(parseCell(moved.cell))
   }
@@ -152,6 +166,44 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
     await client.ensureQueryData(queries.sheets(id, next(design)))
     change(next)
     select(to)
+  }
+
+  /** Selects a cell in the row of a list, or in its column, and stays with the settings of the list. */
+  const goTo = (row: number) => {
+    const across = sheet.lists.find((l) => l.row === row)?.across
+    if (across) return setSelected({ row, col: across.col })
+    const filled = Object.keys(sheet.cells)
+      .map(parseCell)
+      .filter((c) => c.row === row)
+    setSelected({ row, col: filled.length > 0 ? Math.min(...filled.map((c) => c.col)) : (selected?.col ?? 1) })
+  }
+
+  const startList: SheetEditor["startList"] = async (row, lastRow, instead) => {
+    if (!view) return
+    try {
+      const found = tables.some((t) => t.row === row) ? await api.suggestSheet(id, view.name, row) : null
+      const start = found?.lists.length ? found : { lists: [listAt(row, lastRow)], cells: {} }
+      change((d) => startIn(d, view.name, start, row, instead))
+      setSelected({ row, col: selected?.col ?? 1 })
+    } catch (e) {
+      toast.problem(e)
+    }
+  }
+
+  const startAcross: SheetEditor["startAcross"] = async (row, col, instead) => {
+    if (!view) return
+    try {
+      const found = await api.suggestAcross(id, view.name, row, col)
+      const start = found.lists.length > 0 ? found : { lists: [listAcross(row, row, col ?? 2)], cells: {} }
+      const next = startIn(design, view.name, start, row, instead)
+      const own = sheetIn(next, view.name).lists.find((l) => l.across && l.row <= row && row <= l.lastRow)
+      change((d) => startIn(d, view.name, start, row, instead))
+      if (!own?.across) return
+      setSelected({ row: own.row, col: own.across.col })
+      toast.done(`The list grows to the right from column ${columnName(own.across.col)}`, { description: "Under “List” you can change where it starts, and which rows belong to it." })
+    } catch (e) {
+      toast.problem(e)
+    }
   }
 
   const clear = () => {
@@ -165,15 +217,20 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
       </Page>
     )
   }
-  const editor: Editor = { report, design, change, catalog, languages: form.schema.languages, used, autos: (sheet.list?.group ? inGroups : always).filter((a) => nepal || a !== "groupLetter"), put }
+  const editor: Editor = { report, design, change, catalog, languages: form.schema.languages, used, autos: (list?.group ? inGroups : always).filter((a) => nepal || a !== "groupLetter"), put }
   const inSheet: SheetEditor = {
     view,
-    layout,
+    tables,
     sheet,
+    list,
+    table,
+    goTo,
+    startList,
+    startAcross,
     cell,
     addColumn: async (side, heading) => {
       if (!selected) return
-      const add = (d: Design) => addColumn(d, view, layout, selected.col, side, heading)
+      const add = (d: Design) => addColumn(d, view, tables, selected, side, heading)
       await changeColumns((d) => add(d).design, parseCell(add(design).cell))
     },
     removeColumn: async () => {
@@ -220,25 +277,49 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   )
 }
 
+/** What happens with the old entries of a list. */
+function replaced(what: "row" | "column", first: number, last: number): string {
+  if (last <= first) return ""
+  const name = (n: number) => (what === "column" ? columnName(n) : n)
+  return last === first + 1 ? ` The old entry in ${what} ${name(last)} is replaced.` : ` The old entries in ${what}s ${name(first + 1)} to ${name(last)} are replaced.`
+}
+
 /** One line above the sheet: what happens with it. */
 function SheetNote() {
-  const { report, change, catalog } = useEditor()
-  const { sheet, view } = useSheet()
+  const { report, design, change, catalog } = useEditor()
+  const { sheet, view, list, goTo } = useSheet()
   const [asking, setAsking] = useState(false)
-  if (sheet.list || Object.keys(sheet.cells).length > 0) {
-    if (!sheet.list) return null
-    const { row, lastRow, repeat } = sheet.list
+  if (list) {
+    const { row, lastRow, across, repeat, filters } = list
     const entries = repeat && catalog.groups.find((g) => g.kind === "repeat" && g.questions[0]?.field.repeat === repeat)?.title
+    const several = sheet.lists.length > 1
     return (
       <div {...stylex.props(styles.note, styles.noteLine)}>
+        {several && (
+          <div {...stylex.props(styles.noteLists)}>
+            {sheet.lists.map((l) => (
+              <button key={l.row} type="button" aria-label={`List in ${placeOf(l)}`} aria-pressed={l === list} onClick={() => goTo(l.row)} {...stylex.props(styles.noteRow, styles.noteButton, l !== list && styles.noteOther)}>
+                {l.across ? cellName(l.row, l.across.col) : l.row}
+              </button>
+            ))}
+          </div>
+        )}
         <p {...stylex.props(styles.noteText)}>
-          <span {...stylex.props(styles.noteRow)}>{row}</span> This row is written for {entries ? `every entry of “${entries}”` : "every submission"}.{lastRow === row + 1 && ` The old entry in row ${lastRow} is replaced.`}
-          {lastRow > row + 1 && ` The old entries in rows ${row + 1} to ${lastRow} are replaced.`}
+          {several ? (
+            `${capital(placeOf(list))}${across ? "," : ""} is written for `
+          ) : (
+            <>
+              <span {...stylex.props(styles.noteRow)}>{across ? columnName(across.col) : row}</span> This {across ? "column" : "row"} is written for{" "}
+            </>
+          )}
+          {entries ? `every entry of “${entries}”` : "every submission"}
+          {where(filters, catalog, design.language)}.{replaced(across ? "column" : "row", across?.col ?? row, across?.lastCol ?? lastRow)}
         </p>
-        <AskClaude sheet={view.name} />
+        <AskClaude sheet={view.name} rows={!!across} />
       </div>
     )
   }
+  if (Object.keys(sheet.cells).length > 0) return null
   const guess = async () => {
     setAsking(true)
     try {
@@ -278,13 +359,13 @@ function Board({
   onClear: () => void
 }) {
   const { catalog } = useEditor()
-  const { view, sheet, layout } = useSheet()
+  const { view, sheet, tables, list } = useSheet()
   const grid = useRef<GridHandle>(null)
   const [target, setTarget] = useState<Place | null>(null)
 
   const landingAt = useEffectEvent((x: number, y: number): Place | null => {
     const at = grid.current?.at(x, y)
-    return at ? parseCell(landing(sheet, view, layout, at.row, at.col).cell) : null
+    return at ? parseCell(landing(sheet, view, tables, at.row, at.col).cell) : null
   })
   const dropped = useEffectEvent((data: Record<string | symbol, unknown>, x: number, y: number) => {
     const at = grid.current?.at(x, y)
@@ -324,7 +405,9 @@ function Board({
     },
     [sheet.cells, catalog, zoom],
   )
-  const zone = useCallback((row: number) => zoneOf(sheet.list, row), [sheet.list])
+  const rows = useCallback((row: number) => rowZone(sheet.lists, row), [sheet.lists])
+  const columns = useCallback((col: number) => columnZone(list, col), [list])
+  const isOld = useCallback((row: number, col: number) => zoneOf(sheet.lists, row, col) === "old", [sheet.lists])
   return (
     <div {...stylex.props(styles.board)}>
       <SheetGrid
@@ -342,7 +425,9 @@ function Board({
         }}
         filled={filled}
         content={content}
-        zone={zone}
+        rowZone={rows}
+        columnZone={columns}
+        isOld={isOld}
       />
     </div>
   )
@@ -386,6 +471,9 @@ const styles = stylex.create({
   noteLine: { flexWrap: "nowrap" },
   noteText: { flexGrow: 1, minWidth: 0, paddingBlock: 4, lineHeight: 1.6 },
   noteRow: { paddingInline: 7, paddingBlock: 1, borderRadius: radius.full, fontSize: font.xs, fontWeight: 700, color: "white", backgroundColor: "#1f7a45" },
+  noteLists: { display: "flex", flexShrink: 0, gap: space[1] },
+  noteButton: { cursor: "pointer", lineHeight: 1.6, outline: "none", boxShadow: { default: null, ":focus-visible": `0 0 0 2px ${colors.ring}` } },
+  noteOther: { color: { default: "#1f7a45", ":hover": "white" }, backgroundColor: { default: "#dff2e6", ":hover": "#1f7a45" } },
   sheetList: { display: "flex", flexGrow: 1, minWidth: 0, gap: 2, overflowX: "auto", scrollbarWidth: "none" },
   sheet: {
     display: "inline-flex",

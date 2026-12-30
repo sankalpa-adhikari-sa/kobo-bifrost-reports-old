@@ -10,10 +10,10 @@ import { plural } from "@/lib/format"
 
 import { useEditor } from "./context"
 
-/** Looks for questions for what is still open: the blanks of a Word file, or the columns of a sheet. */
-export function AskClaude({ sheet = null }: { sheet?: string | null }) {
+/** Looks for questions for what is still open: the blanks of a Word file, or the columns of a sheet. `rows`: its list has them next to each other. */
+export function AskClaude({ sheet = null, rows }: { sheet?: string | null; rows?: boolean }) {
   const { report, design, change } = useEditor()
-  const place = sheet === null ? "blank" : "column"
+  const place = sheet === null ? "blank" : rows ? "row" : "column"
   const ask = useMutation({
     mutationFn: () => api.propose(report.info.id, design, sheet),
     onSuccess: ({ found, open }) => {

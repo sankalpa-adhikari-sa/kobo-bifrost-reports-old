@@ -3,6 +3,7 @@ import { createContext, useContext } from "react"
 import type { Auto } from "@/lib/bindings/Auto"
 import type { Design } from "@/lib/bindings/Design"
 import type { Layout } from "@/lib/bindings/Layout"
+import type { ListDesign } from "@/lib/bindings/ListDesign"
 import type { Part } from "@/lib/bindings/Part"
 import type { Report } from "@/lib/bindings/Report"
 import type { SheetDesign } from "@/lib/bindings/SheetDesign"
@@ -26,11 +27,20 @@ export type Editor = {
   put: (part: Part) => void
 }
 
-/** The sheet on the screen: as it is in the file, where its list seems to be, and its design. */
+/** The sheet on the screen: as it is in the file, the tables it seems to have, and its design. */
 export type SheetEditor = {
   view: SheetView
-  layout: Layout | null
+  tables: readonly Layout[]
   sheet: SheetDesign
+  /** The list that the selected cell is in or closest to, and the table it fills. */
+  list: ListDesign | null
+  table: Layout | null
+  /** Goes to the list in a row. */
+  goTo: (row: number) => void
+  /** Makes a list and fills in the columns the app recognises. `instead`: the list it takes the place of. */
+  startList: (row: number, lastRow: number, instead?: ListDesign) => Promise<void>
+  /** The same for one that grows to the right and has this row. Without a column it starts beside the titles. */
+  startAcross: (row: number, col: number | null, instead?: ListDesign) => Promise<void>
   /** The selected cell: `C7`. */
   cell: string | null
   /** Puts a new column beside the one of the selected cell. */

@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::report::model::Design;
 
 /// Raised when an older app could no longer read the file.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 /// The file comes from outside: a small one could unpack to more than the memory holds.
 const LARGEST: u64 = 100 * 1024 * 1024;
 

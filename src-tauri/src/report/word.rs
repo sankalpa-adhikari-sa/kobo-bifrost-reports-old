@@ -497,11 +497,11 @@ impl<'a> Writer<'a> {
     /// The submissions of a part's copies, with the name and the title of each copy.
     fn copies_of(&self, part: &Part, design: &PartDesign, about: &About) -> Vec<(String, String, Vec<Record>, bool)> {
         let single = |r: &Record| (id_of(r).to_string(), self.names.of(r), vec![r.clone()], true);
+        let records: Vec<&Record> = about.records.iter().filter(|r| self.ctx.passes(r, &design.filters)).collect();
         match &design.each {
-            Each::Submission => about.records.iter().map(single).collect(),
-            Each::Entry { repeat } => about
-                .records
-                .iter()
+            Each::Submission => records.into_iter().map(single).collect(),
+            Each::Entry { repeat } => records
+                .into_iter()
                 .flat_map(|r| {
                     let entries = entries_of(r, repeat).into_iter().enumerate();
                     entries.map(|(n, e)| (format!("{}.{n}", id_of(r)), self.names.of(r), vec![e], true))
@@ -511,10 +511,9 @@ impl<'a> Writer<'a> {
                 let several = self.ctx.fields.get(key).is_some_and(|f| f.kind == FieldKind::SelectMany);
                 // As if every submission had only one of its answers: that is the one to write.
                 let apart: Vec<Record> = match several {
-                    false => about.records.to_vec(),
-                    true => about
-                        .records
-                        .iter()
+                    false => records.into_iter().cloned().collect(),
+                    true => records
+                        .into_iter()
                         .flat_map(|r| {
                             let codes = r.text(key).unwrap_or_default();
                             let codes: Vec<String> = codes.split_whitespace().map(str::to_owned).collect();

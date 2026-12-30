@@ -64,7 +64,7 @@ export function WordDesigner({ report, form, view }: { report: Report; form: For
     const done = dropInBlank(design, view, blank, part, question)
     change(() => done.design)
     const around = done.repeated && view.parts.find((p) => p.id === blank.part)
-    if (around && done.repeated) toast.done(repeatText(around, done.repeated, catalog))
+    if (around && done.repeated) toast.done(repeatText(around, done.repeated, catalog, design.language))
   }
   const put = (part: Part) => {
     if (mode === "result") setMode("setup")

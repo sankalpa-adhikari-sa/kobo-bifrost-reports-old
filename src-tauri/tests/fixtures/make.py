@@ -87,6 +87,50 @@ for area in ["A1:G1", "A2:A3", "B2:B3", "C2:E2", "F2:G3", "F4:G4", "F5:G5", "D7:
 for row in levels["A2:G5"]:
     for cell in row:
         cell.border = box
+
+# Two tables under each other, and what adds both up.
+two = wb.create_sheet("Two")
+for at, value in {"A1": "Decisions", "A2": "People", "A4": "Suitable", "A8": "Total", "C8": "=SUM(C6:C7)",
+                  "A10": "Not suitable", "A13": "Total", "C13": "=SUM(C12)", "A15": "Together", "C15": "=C8+C13",
+                  "A17": "Made by", "C17": "Approved by"}.items():
+    two[at] = value
+for r in (5, 11):
+    for c, head in enumerate(["No", "Name", "Budget", "Share"], 1):
+        cell = two.cell(r, c, head)
+        cell.font, cell.border = Font(bold=True), box
+for r, values in {6: [1, "old one", 10], 7: [2, "old two", 20], 12: [None, None, None]}.items():
+    for c, v in enumerate([*values, f"=C{r}/C${8 if r < 8 else 13}"], 1):
+        two.cell(r, c, v).border = box
+two.merge_cells("A1:D1"); two.merge_cells("A17:B17"); two.merge_cells("C17:D17")
+two.conditional_formatting.add("C6:C7", FormulaRule(formula=["$C6>3000"], fill=PatternFill("solid", bgColor="F8CBAD")))
+two.conditional_formatting.add("C12", FormulaRule(formula=["$C12>3000"], fill=PatternFill("solid", bgColor="F8CBAD")))
+two.print_area = "A1:D17"
+total["A3"], total["B3"] = "Not suitable", "=COUNTA(Two!B12)"
+
+# Tables that grow to the right, above and under one that grows down.
+right = wb.create_sheet("Right")
+for at, value in {"A1": "Visits", "A3": "Details", "B3": "Person 1", "C3": "Person 2", "D3": "Total",
+                  "A4": "Name", "B4": "old one", "C4": "old two", "A5": "Budget", "B5": 10, "C5": 20, "D5": "=SUM(B5:C5)",
+                  "A6": "Marks", "B6": 1, "C6": 2, "D6": "=AVERAGE(B6:C6)", "A7": "Share", "B7": "=B5/$D5", "C7": "=C5/$D5",
+                  "A9": "Made by", "D9": "Approved by",
+                  "A11": "No", "B11": "Name", "C11": "Budget", "D11": "Share", "D12": "=C12/C$13", "A13": "Total", "C13": "=SUM(C12)",
+                  "A16": "Details", "B16": "Person 1", "A17": "Name", "A18": "Budget",
+                  "A20": "Together", "B20": "=D5+C13+SUM(B18)"}.items():
+    right[at] = value
+for area in ("A3:D7", "A11:D13", "A16:B18"):
+    for row in right[area]:
+        for cell in row:
+            cell.border = box
+for at in ("A3", "B3", "C3", "D3", "A11", "B11", "C11", "D11"):
+    right[at].font = Font(bold=True)
+for col, width in zip("ABCD", (14, 12, 12, 9)):
+    right.column_dimensions[col].width = width
+right.merge_cells("A1:D1"); right["A1"].alignment = center
+right.conditional_formatting.add("B5:C5", FormulaRule(formula=["B$5>3000"], fill=PatternFill("solid", bgColor="F8CBAD")))
+most = DataValidation(type="whole", operator="lessThan", formula1="101"); right.add_data_validation(most); most.add("B6:C6")
+right["D5"].comment = Comment("All of them", "office")
+right.print_area = "A1:D20"
+total["A4"], total["B4"] = "Visited", "=COUNTA(Right!B4:C4)"
 raw = io.BytesIO(); wb.save(raw)
 
 # As Excel writes a column of like formulas: once, then pointed at.

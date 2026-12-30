@@ -14,7 +14,7 @@ import { radius, space } from "@/styles/tokens.stylex"
 
 import { partName } from "./chips"
 import { useEditor, useWord } from "./context"
-import { nameOf } from "./rules"
+import { nameOf, where } from "./rules"
 
 const LONGEST = 70
 /** Of the same question, the first and the last day are two different things. */
@@ -74,16 +74,16 @@ function BlankMark({ blank, style, children }: { blank: BlankView; style: CSSPro
   )
 }
 
-/** "This row is written for every submission" */
-export function repeatText(part: PartView, { each }: PartDesign, catalog: Catalog): string {
+/** "This row is written for every submission where Decision is Suitable" */
+export function repeatText(part: PartView, { each, filters }: PartDesign, catalog: Catalog, language: number): string {
   const what = part.rows ? "This row" : "This part"
   switch (each.kind) {
     case "submission":
-      return `${what} is written for every submission`
+      return `${what} is written for every submission${where(filters, catalog, language)}`
     case "entry":
-      return `${what} is written for every entry of “${catalog.groups.find((g) => g.kind === "repeat" && g.questions[0]?.field.repeat === each.repeat)?.title ?? "a group that is gone"}”`
+      return `${what} is written for every entry of “${catalog.groups.find((g) => g.kind === "repeat" && g.questions[0]?.field.repeat === each.repeat)?.title ?? "a group that is gone"}”${where(filters, catalog, language)}`
     case "value":
-      return `${what} is written for every different “${cut(nameOf(catalog, each.key))}”`
+      return `${what} is written for every different “${cut(nameOf(catalog, each.key))}”${where(filters, catalog, language)}`
     case "written":
       return part.rows ? "You write these rows yourself" : "You write these parts yourself"
     case "asIs":
@@ -92,7 +92,10 @@ export function repeatText(part: PartView, { each }: PartDesign, catalog: Catalo
 }
 
 function PartMark({ part }: { part: PartView }) {
-  const { catalog } = useEditor()
+  const {
+    catalog,
+    design: { language },
+  } = useEditor()
   const { view, word, selected, select } = useWord()
   const design = partDesign(view, word, part.id)
   const byApp = design.each.kind !== "written" && design.each.kind !== "asIs"
@@ -101,7 +104,7 @@ function PartMark({ part }: { part: PartView }) {
   return (
     <button type="button" aria-pressed={on} onClick={() => select({ part: part.id })} {...stylex.props(styles.part, !byApp && styles.partAsked, on && styles.on)}>
       <Icon size={12} aria-hidden {...stylex.props(styles.icon)} />
-      {repeatText(part, design, catalog)}
+      {repeatText(part, design, catalog, language)}
     </button>
   )
 }

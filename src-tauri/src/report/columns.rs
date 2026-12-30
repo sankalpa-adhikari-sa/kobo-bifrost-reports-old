@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::model::{CellContent, Design, Digits, Part, SheetDesign};
-use super::suggest::{Layout, find_layout};
+use super::model::{CellContent, Design, Digits, ListDesign, Part, SheetDesign};
+use super::suggest::{Layout, find_layouts};
 use crate::bs_date::to_ascii_digits;
 use crate::error::Result;
 use crate::xlsx::columns::{Added, Columns, Grid, change, hide};
 use crate::xlsx::refs::{CellRef, MAX_COL};
 use crate::xlsx::view::{MAX_ROWS, SheetView, Viewer};
-use crate::xlsx::{CellOut, CellValue, Package, SheetFill, fill_sheet};
+use crate::xlsx::{Block, CellOut, CellValue, ListFill, Package, SheetFill, fill_sheet};
 
 /// Cells of a sheet with what is written in them.
 type Cells = HashMap<(u32, u32), CellOut>;
@@ -22,19 +22,22 @@ pub fn add(package: &mut Package, design: &Design) -> Result<Vec<(String, u32, u
     for sheet in design.sheets.iter().filter(|s| !s.added.is_empty()) {
         // Another version of the file may not have the sheet.
         let Some(view) = view_of(package, &sheet.name)? else { continue };
-        let numbers = find_layout(&view).and_then(|l| Numbers::find(&view, &l));
+        let numbers = Numbers::all(&view, &find_layouts(&view));
         let mut cells = Cells::new();
         let mut added = sheet.added.clone();
         added.sort_by_key(|a| a.col);
         for new in added.iter().filter(|a| (1..=MAX_COL).contains(&a.col)) {
             let after = new.col > 1 && !new.like_next;
             let like = if after { new.col - 1 } else { new.col };
-            let row = sheet.list.as_ref().map(|l| l.row);
-            let beside = row
-                .map(|r| Ok::<_, crate::error::Error>(Grid::read(package, &sheet.name)?.column_at(r, like)))
-                .transpose()?
+            let grid = Grid::read(package, &sheet.name)?;
+            let beside = sheet
+                .lists
+                .iter()
+                .filter(|l| l.across.is_none())
+                .map(|l| grid.column_at(l.row, like))
                 // Inside of merged cells it only makes them wider.
                 .filter(|(a, b)| like == if after { *b } else { *a })
+                .max_by_key(|(a, b)| b - a)
                 .unwrap_or((like, like));
             let headings = headings(sheet, new.col);
             cells.extend(headings.iter().map(|(r, text)| ((*r, new.col), CellOut::text(text))));
@@ -44,10 +47,15 @@ pub fn add(package: &mut Package, design: &Design) -> Result<Vec<(String, u32, u
                 fixed.push((sheet.name.clone(), row, new.col));
             }
         }
-        if let (Some(numbers), Some(now)) = (numbers, view_of(package, &sheet.name)?) {
-            let mut cols: BTreeSet<u32> = filled(&now, numbers.row).map(|(col, _)| col).collect();
-            cols.extend(added.iter().map(|a| a.col));
-            cells.extend(numbers.write(cols));
+        if let Some(now) = view_of(package, &sheet.name)?.filter(|_| !numbers.is_empty()) {
+            for numbers in numbers {
+                let mut cols: BTreeSet<u32> = filled(&now, numbers.row).map(|(col, _)| col).collect();
+                // Not beside a table that ends before it.
+                let cells_there = now.rows.iter().filter(|r| r.row == numbers.row).flat_map(|r| &r.cells);
+                let end = cells_there.map(|c| c.col + c.span.map_or(1, |s| s.0)).max().unwrap_or(0);
+                cols.extend(added.iter().map(|a| a.col).filter(|col| *col <= end));
+                cells.extend(numbers.write(cols));
+            }
         }
         fill_sheet(package, &SheetFill { sheet: sheet.name.clone(), fixed: cells, ..Default::default() })?;
     }
@@ -58,9 +66,13 @@ fn view_of(package: &Package, sheet: &str) -> Result<Option<SheetView>> {
     Ok(Viewer::new(package)?.sheets(package)?.into_iter().find(|s| s.name == sheet))
 }
 
-/// The plain texts above the list in a column, by row.
+/// The plain texts above the lists in a column, by row.
 fn headings(sheet: &SheetDesign, col: u32) -> std::collections::BTreeMap<u32, String> {
-    let above = sheet.list.as_ref().map_or(u32::MAX, |l| l.group.as_ref().and_then(|g| g.head_row).unwrap_or(l.row));
+    let starts: Vec<u32> = sheet.lists.iter().filter(|l| l.across.is_none()).map(|l| l.rows().0).collect();
+    let above = |r: u32| {
+        (starts.is_empty() || starts.iter().any(|start| r < *start))
+            && !sheet.lists.iter().map(ListDesign::rows).any(|(first, last)| (first..=last).contains(&r))
+    };
     let text = |content: &CellContent| -> Option<String> {
         let texts = content.parts.iter().map(|p| match p {
             Part::Text { text } => Some(text.as_str()),
@@ -69,7 +81,7 @@ fn headings(sheet: &SheetDesign, col: u32) -> std::collections::BTreeMap<u32, St
         texts.collect::<Option<String>>().filter(|t| !t.trim().is_empty())
     };
     let cells = sheet.cells.iter().filter_map(|(at, content)| Some((CellRef::parse(at)?, text(content)?)));
-    cells.filter(|(at, _)| at.col == col && at.row < above).map(|(at, text)| (at.row, text)).collect()
+    cells.filter(|(at, _)| at.col == col && above(at.row)).map(|(at, text)| (at.row, text)).collect()
 }
 
 fn filled(view: &SheetView, row: u32) -> impl Iterator<Item = (u32, &str)> {
@@ -84,6 +96,10 @@ struct Numbers {
 }
 
 impl Numbers {
+    fn all(view: &SheetView, layouts: &[Layout]) -> Vec<Self> {
+        layouts.iter().filter_map(|l| Self::find(view, l)).collect()
+    }
+
     fn find(view: &SheetView, layout: &Layout) -> Option<Self> {
         let row = layout.header.1 + 1;
         let texts: Vec<&str> = filled(view, row).map(|(_, t)| t).collect();
@@ -102,19 +118,26 @@ impl Numbers {
 }
 
 /// Takes the columns nobody was asked for out of the sheet, before it is filled. One with something
-/// else in it, such as a line for a signature under the list, stays; one that a formula uses is
-/// hidden. `view`: the sheet as the package has it.
+/// else in it, such as a line for a signature under the list or a column of another list, stays; one
+/// that a formula uses is hidden. `view`: the sheet as the package has it.
 pub fn leave_out(package: &mut Package, view: &SheetView, fill: &mut SheetFill) -> Result<()> {
-    let Some(block) = fill.block.filter(|_| !fill.unasked.is_empty()) else { return Ok(()) };
+    if fill.lists.iter().all(|l| l.unasked.is_empty()) {
+        return Ok(());
+    }
     let grid = Grid::read(package, &fill.sheet)?;
-    let layout = find_layout(view).filter(|l| l.header.1 < block.start());
-    let header = layout.map_or(block.start() - 1, |l| l.header.0);
-    // What stands there belongs to the column: its heading, and old entries.
-    let own = |r: u32| (header..block.start()).contains(&r) || (block.row..=block.last).contains(&r);
+    let layouts = find_layouts(view);
+    let headers: Vec<u32> = (0..fill.lists.len())
+        .map(|n| {
+            let start = fill.lists[n].rows().0;
+            let free = if n == 0 { 1 } else { fill.lists[n - 1].rows().1 + 1 };
+            let own = layouts.iter().rev().find(|l| l.header.1 < start && l.header.0 >= free);
+            own.map_or(start - 1, |l| l.header.0).max(free)
+        })
+        .collect();
 
     // A cell the report writes counts as what it writes.
     let written = |r: u32, c: u32| -> Option<bool> {
-        let in_groups = fill.groups.iter().filter_map(|g| g.cells.get(&(r, c)));
+        let in_groups = fill.lists.iter().flat_map(|l| &l.groups).filter_map(|g| g.cells.get(&(r, c)));
         let mut all = fill.fixed.get(&(r, c)).into_iter().chain(in_groups).peekable();
         all.peek()?;
         Some(all.any(|cell| !is_empty(cell)))
@@ -128,8 +151,32 @@ pub fn leave_out(package: &mut Package, view: &SheetView, fill: &mut SheetFill) 
 
     let mut gone: BTreeSet<u32> = BTreeSet::new();
     let mut taken: Vec<(u32, u32)> = Vec::new();
-    for &col in &fill.unasked {
-        let cols = grid.column_at(block.row, col);
+    let unasked = fill.lists.iter().flat_map(|l| l.unasked.iter().map(|c| grid.column_at(l.block.row, *c)));
+    // A list that grows to the right uses every column from its first one on.
+    let across = fill.lists.iter().filter(|l| l.across.is_some()).map(|l| l.block.start()).min();
+    for cols in unasked.collect::<BTreeSet<_>>() {
+        if across.is_some_and(|start| cols.1 >= start) {
+            continue;
+        }
+        // Every list that writes something there has to agree.
+        let uses = |l: &ListFill| -> Vec<u32> {
+            if l.across.is_some() {
+                return vec![];
+            }
+            let entry = l.groups.iter().flat_map(|g| &g.entries).next();
+            entry.into_iter().flat_map(|e| e.keys()).copied().filter(|c| (cols.0..=cols.1).contains(c)).collect()
+        };
+        let used: Vec<Vec<u32>> = fill.lists.iter().map(uses).collect();
+        if fill.lists.iter().zip(&used).any(|(l, used)| used.iter().any(|c| !l.unasked.contains(c))) {
+            continue;
+        }
+        // What stands there belongs to the column: its heading, and old entries.
+        let own = |r: u32| {
+            fill.lists.iter().zip(&headers).zip(&used).any(|((l, header), used)| {
+                let b = l.block;
+                !used.is_empty() && ((*header..b.start()).contains(&r) || (b.row..=b.last).contains(&r))
+            })
+        };
         let mut next = gone.clone();
         next.extend(cols.0..=cols.1);
         // What a merged area shows moves along, as long as a part of it is left.
@@ -139,7 +186,8 @@ pub fn leave_out(package: &mut Package, view: &SheetView, fill: &mut SheetFill) 
         };
         let near = |a: &CellRef, b: &CellRef| a.col <= cols.1 && b.col >= cols.0;
         let mut areas = grid.merges.iter().filter(|(a, b)| !own(a.row) && near(a, b) && lost(a, b));
-        let mapped = fill.fixed.keys().chain(fill.groups.iter().flat_map(|g| g.cells.keys())).copied();
+        let in_groups = fill.lists.iter().flat_map(|l| &l.groups).flat_map(|g| g.cells.keys());
+        let mapped = fill.fixed.keys().chain(in_groups).copied();
         let mut cells = grid
             .rows_in(cols)
             .chain(mapped.filter(|(_, c)| (cols.0..=cols.1).contains(c)))
@@ -153,10 +201,11 @@ pub fn leave_out(package: &mut Package, view: &SheetView, fill: &mut SheetFill) 
         }
     }
 
-    let numbers = layout.and_then(|l| Numbers::find(view, &l));
+    let numbers = Numbers::all(view, &layouts);
+    let numbered: Vec<u32> = numbers.iter().map(|n| n.row).collect();
     let mut hidden: BTreeSet<u32> = BTreeSet::new();
     loop {
-        let needed = grid.needed(package, &gone, numbers.as_ref().map(|n| n.row))?;
+        let needed = grid.needed(package, &gone, &numbered)?;
         if needed.is_empty() {
             break;
         }
@@ -171,21 +220,28 @@ pub fn leave_out(package: &mut Package, view: &SheetView, fill: &mut SheetFill) 
     let moved = |cells: &mut Cells| {
         *cells = std::mem::take(cells).into_iter().filter_map(|(at, cell)| Some((place(at)?, cell))).collect();
     };
-    if let Some(numbers) = &numbers {
+    moved(&mut fill.fixed);
+    for numbers in &numbers {
         let left = filled(view, numbers.row).filter_map(|(c, _)| columns.to(c));
         let left: Vec<u32> = left.filter(|c| !hidden.iter().any(|h| columns.to(*h) == Some(*c))).collect();
-        let written = numbers.write(left);
-        moved(&mut fill.fixed);
-        fill.fixed.extend(written);
-    } else {
-        moved(&mut fill.fixed);
+        fill.fixed.extend(numbers.write(left));
     }
-    for group in &mut fill.groups {
-        moved(&mut group.cells);
-        for entry in &mut group.entries {
-            let cells = std::mem::take(entry).into_iter();
-            *entry = cells.filter_map(|(c, cell)| Some((place((block.row, c))?.1, cell))).collect();
+    for list in &mut fill.lists {
+        let row = list.block.row;
+        for group in &mut list.groups {
+            moved(&mut group.cells);
+            if list.across.is_some() {
+                continue;
+            }
+            for entry in &mut group.entries {
+                let cells = std::mem::take(entry).into_iter();
+                *entry = cells.filter_map(|(c, cell)| Some((place((row, c))?.1, cell))).collect();
+            }
         }
+    }
+    for b in fill.lists.iter_mut().filter(|l| l.across.is_some()).map(|l| &mut l.block) {
+        let to = |col: u32| columns.to(col).unwrap_or(col);
+        *b = Block { head: b.head.map(to), row: to(b.row), last: to(b.last), foot: b.foot.map(to) };
     }
     change(package, &fill.sheet, &columns)?;
     let hidden: BTreeSet<u32> = hidden.into_iter().filter_map(|c| columns.to(c)).collect();

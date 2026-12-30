@@ -5,7 +5,7 @@
  */
 export type GroupDesign = { by: string, 
 /**
- * First row of the heading, above the list's row.
+ * First row of the heading, above the list's row. A list to the right has columns for it.
  */
 headRow: number | null, 
 /**

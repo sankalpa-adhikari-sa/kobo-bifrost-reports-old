@@ -4,4 +4,9 @@ import type { Part } from "./Part";
 /**
  * What a cell holds: pieces of text and answers, one after another.
  */
-export type CellContent = { parts: Array<Part>, };
+export type CellContent = { parts: Array<Part>, 
+/**
+ * Outside of the lists of a sheet with several: the row of the one it is about. Without it, or
+ * when that list is gone, it is about all of them together.
+ */
+ofList?: number, };

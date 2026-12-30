@@ -8,7 +8,7 @@ use kobo_excel_builder_lib::core::{Core, DraftWish, TemplateSource, WantedField}
 use kobo_excel_builder_lib::db::{Db, FormRow};
 use kobo_excel_builder_lib::error::Error;
 use kobo_excel_builder_lib::kobo::form::FormSchema;
-use kobo_excel_builder_lib::report::model::{CellContent, DateStyle, Digits, Part, WriteAs};
+use kobo_excel_builder_lib::report::model::{CellContent, DateStyle, Design, Digits, Part, SheetDesign, WriteAs};
 use kobo_excel_builder_lib::secrets::Secrets;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -235,6 +235,15 @@ async fn finds_questions_for_open_places() {
     let proposed = app.propose(id, report.design, Some(&sheet)).await.unwrap();
     assert!(proposed.open > 1 && proposed.found.len() == 1);
     assert!(proposed.found[0].id.ends_with('7') && key(&proposed.found[0].content).0 == "applicant_name");
+
+    // The rows of a list that grows to the right. Those with a formula or something in them are not open.
+    let list = app.suggest_across(id, "Right", 5, None).unwrap();
+    let cells = [("B6".to_owned(), CellContent::of(vec![Part::Text { text: "x".into() }]))].into();
+    let design = Design { sheets: vec![SheetDesign { cells, ..list }], ..Default::default() };
+    claude.say(json!({"matches": [{"place": 2, "question": 2}]}));
+    let proposed = app.propose(id, design, Some("Right")).await.unwrap();
+    assert_eq!((proposed.open, proposed.found.len()), (3, 1));
+    assert_eq!((proposed.found[0].id.as_str(), proposed.found[0].name.as_str()), ("B4", "Name"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

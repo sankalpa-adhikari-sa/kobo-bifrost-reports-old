@@ -4,6 +4,6 @@ import type { SheetView } from "./SheetView";
 
 export type Sheets = { sheets: Array<SheetView>, 
 /**
- * Where the list of each seems to be, in the same order.
+ * The tables each seems to have, in the same order.
  */
-layouts: Array<Layout | null>, };
+layouts: Array<Array<Layout>>, };
