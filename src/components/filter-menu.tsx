@@ -3,13 +3,12 @@
 import { Menu as Primitive } from "@base-ui/react/menu"
 import * as stylex from "@stylexjs/stylex"
 import { useHotkey } from "@tanstack/react-hotkeys"
-import { ListFilter, Search, X } from "lucide-react"
+import { ListFilter, X } from "lucide-react"
 import type { ReactElement, ReactNode } from "react"
 import { useState } from "react"
 
 import { IconButton } from "@/components/ui/icon-button"
-import { MenuCard, SubMenu, TickItem } from "@/components/ui/menu"
-import { menu } from "@/components/ui/menu-styles"
+import { MenuCard, SearchList, SubMenu, TickItem } from "@/components/ui/menu"
 import { type FilterField, type Filters, isFiltered, tick } from "@/lib/filters"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -36,14 +35,9 @@ export function SearchMenu({ trigger, label, none, open, onOpenChange, children 
       <Primitive.Root modal={false} open={open} onOpenChange={onOpenChange}>
         <Primitive.Trigger render={trigger} />
         <MenuCard style={styles.card}>
-          <div {...stylex.props(menu.search)}>
-            <Search size={14} aria-hidden {...stylex.props(menu.icon)} />
-            <Primitive.Input aria-label={label} placeholder={label} {...stylex.props(menu.input)} />
-          </div>
-          <Primitive.Empty>
-            <div {...stylex.props(menu.empty)}>{none}</div>
-          </Primitive.Empty>
-          <Primitive.List {...stylex.props(menu.list)}>{children}</Primitive.List>
+          <SearchList label={label} none={none}>
+            {children}
+          </SearchList>
         </MenuCard>
       </Primitive.Root>
     </Primitive.FilterProvider>

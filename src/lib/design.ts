@@ -561,7 +561,9 @@ export function renameField(design: Design, from: string, to: string, where: Whe
   const known = new Set(sheetFields(design).map((f) => f.name))
   if (!to || to === from || !known.has(from)) return design
   const here = (sheet: string, cell: string) => where === "everywhere" || (where !== "fileName" && where.sheet === sheet && where.cell === cell)
-  const parts = (list: Part[]) => (list.some((p) => p.kind === "blank" && p.name === from) ? list.map((p) => (p.kind === "blank" && p.name === from ? blankPart(to) : p)) : list)
+  // One that now has the text of another field keeps what it was, so people can tell later.
+  const renamed = (was = known.has(to) && !namedByApp.test(from) ? from : to): Part => (was === to ? blankPart(to) : { kind: "blank", name: to, was })
+  const parts = (list: Part[]) => (list.some((p) => p.kind === "blank" && p.name === from) ? list.map((p) => (p.kind === "blank" && p.name === from ? renamed(p.was) : p)) : list)
   const { written, without } = design.blanks
   const next: Design = {
     ...design,
@@ -576,6 +578,70 @@ export function renameField(design: Design, from: string, to: string, where: Whe
   return sheetFields(next).some((f) => f.name === from) ? next : forgetField(next, from)
 }
 
+/** A name that nobody chose says nothing later. */
+const namedByApp = /^(Cell [A-Z]+\d+|Field)( \d+)?$/
+
+/** A field that has the place of another one: `was`. Without a cell it is in the name of the file. */
+export type Replaced = { name: string; was: string; place: FieldPlace | null; index: number }
+
+/** The fields that were given the text of another one, piece by piece. */
+export function replacedFields(design: Design, views: readonly SheetView[]): Replaced[] {
+  const cells = design.sheets.flatMap((s) => Object.entries(s.cells).map(([cell, c]) => ({ sheet: s.name, cell, parts: c?.parts ?? [] })))
+  const all = [...cells.flatMap((c) => c.parts), ...design.fileName].flatMap((p) => (p.kind === "blank" ? [p.name] : []))
+  const isShared = (name: string) => all.indexOf(name) !== all.lastIndexOf(name)
+  const at = (parts: readonly Part[], place: FieldPlace | null, inFile: readonly (string | undefined)[] = []) =>
+    parts.flatMap((p, index) => {
+      if (p.kind !== "blank") return []
+      const was = p.was ?? (isShared(p.name) ? inFile[index] : undefined)
+      return was && was !== p.name ? [{ name: p.name, was, place, index }] : []
+    })
+  return [
+    ...cells.flatMap(({ sheet, cell, parts }) => {
+      const view = parts.some(isField) && views.find((v) => v.name === sheet)
+      return at(parts, { sheet, cell }, view ? namesInFile(parts, markedCell(view, cell, design.blanks.marks)) : [])
+    }),
+    ...at(design.fileName, null),
+  ]
+}
+
+/**
+ * What the fields of a cell are called in the file, for reports in which `was` was not kept yet.
+ * Nothing when some were taken out or replaced: it could be any of them.
+ */
+function namesInFile(parts: readonly Part[], marked: MarkedCell | null): (string | undefined)[] {
+  const names = (some: readonly Part[]) => some.flatMap((p) => (p.kind === "blank" ? [p.was ?? p.name] : []))
+  const own = names(parts)
+  const left: (string | undefined)[] = names(marked?.parts ?? [])
+  if (own.length !== left.length || !parts.every((p) => isField(p) || p.kind === "text")) return []
+  // Those that still have their name, first the ones that did not move either.
+  const found = own.map((name, i) => {
+    if (left[i] !== name) return undefined
+    left[i] = undefined
+    return name
+  })
+  own.forEach((name, i) => {
+    const at = found[i] ? -1 : left.indexOf(name)
+    if (at < 0) return
+    found[i] = name
+    left[at] = undefined
+  })
+  const others = left.filter((name) => name !== undefined)
+  const inFile = found.map((name) => name ?? others.shift())
+  return parts.map((p) => (isField(p) ? inFile.shift() : undefined))
+}
+
+/** Makes a field again what it was before it got the text of another one, which stays where it is used. */
+export function changeBack(design: Design, { name, was, place, index }: Replaced): Design {
+  const now = place ? (sheetIn(design, place.sheet).cells[place.cell]?.parts ?? []) : design.fileName
+  const part = now[index]
+  if (part?.kind !== "blank" || part.name !== name) return design
+  const parts = now.map((p, i) => (i === index ? blankPart(was) : p))
+  const put = (d: Design): Design => (place ? setParts(d, place.sheet, place.cell, parts) : { ...d, fileName: parts })
+  const next = put(design)
+  // Nothing else has this name any more: its text comes along.
+  return sheetFields(next).some((f) => f.name === name) ? next : put(renameField(design, name, was, place ?? "fileName"))
+}
+
 /** What was written into a field that is no longer there. */
 function forgetField(design: Design, name: string): Design {
   const { [name]: _, ...written } = design.blanks.written
@@ -585,7 +651,7 @@ function forgetField(design: Design, name: string): Design {
 /** Something in brackets that nobody has to write, such as a remark: the file keeps it as it is. */
 export function noField(design: Design, name: string): Design {
   const [open, close] = design.blanks.marks
-  const parts = (list: Part[]) => (list.some((p) => p.kind === "blank" && p.name === name) ? list.map((p) => (p.kind === "blank" && p.name === name ? textPart(`${open}${name}${close}`) : p)) : list)
+  const parts = (list: Part[]) => (list.some((p) => p.kind === "blank" && p.name === name) ? list.map((p) => (p.kind === "blank" && p.name === name ? textPart(`${open}${p.was ?? name}${close}`) : p)) : list)
   const cells = (s: SheetDesign) =>
     Object.fromEntries(
       Object.entries(s.cells).flatMap(([cell, c]) => {
@@ -662,12 +728,79 @@ export function makeField(design: Design, view: SheetView, cell: string): Design
   return text ? writeField(next, name, text) : next
 }
 
-/** Whether a text of the file has a field in it, going by these marks. */
-export function hasMarks(text: string, [open, close]: readonly [string, string]): boolean {
-  const from = open ? text.indexOf(open) : -1
-  const to = from < 0 || !close ? -1 : text.indexOf(close, from + open.length)
-  return to > 0 && /\p{L}/u.test(text.slice(from + open.length, to))
+/** The longest name of a field, as in report/blanks.rs. */
+const LONGEST = 200
+
+/** A text of the file cut at its marks, as report/blanks.rs does it: "Place: " and "[place]". */
+export function markedIn(text: string, [open, close]: readonly [string, string]): { text: string; marked: boolean }[] {
+  const pieces: { text: string; marked: boolean }[] = []
+  if (!open || !close) return [{ text, marked: false }]
+  const isName = (inside: string) => /\p{L}/u.test(inside) && [...inside.trim()].length <= LONGEST && !((open === "<" || open === close) && inside.trim() !== inside)
+  let done = 0
+  let at = 0
+  for (;;) {
+    const first = text.indexOf(open, at)
+    const end = first < 0 ? -1 : text.indexOf(close, first + open.length)
+    if (end < 0) break
+    // The innermost of several: "[see [place]".
+    const start = open === close ? first : Math.max(first, text.lastIndexOf(open, end - open.length))
+    if (isName(text.slice(start + open.length, end))) {
+      if (start > done) pieces.push({ text: text.slice(done, start), marked: false })
+      done = end + close.length
+      pieces.push({ text: text.slice(start, done), marked: true })
+      at = done
+    } else at = open === close ? end : end + close.length
+  }
+  if (done < text.length) pieces.push({ text: text.slice(done), marked: false })
+  return pieces
 }
+
+/** Whether a text of the file has a field in it, going by these marks. */
+export const hasMarks = (text: string, marks: readonly [string, string]): boolean => markedIn(text, marks).some((p) => p.marked)
+
+/**
+ * The cells of a sheet with something in marks that nothing was made of yet. Not the headings of a list,
+ * which have units in brackets, nor its old entries, which are replaced.
+ */
+export function openMarks({ lists, cells }: SheetDesign, view: SheetView, tables: readonly Layout[], marks: readonly [string, string]): Set<string> {
+  const headings = lists.flatMap((l) => tableOf(lists, tables, l) ?? [])
+  const found = view.rows
+    .filter((r) => !headings.some((t) => isBetween(r.row, ...t.header)))
+    .flatMap((r) => r.cells.filter((c) => !c.formula && hasMarks(c.text, marks) && zoneOf(lists, r.row, c.col) !== "old").map((c) => cellName(r.row, c.col)))
+  return new Set(found.filter((cell) => !cells[cell]))
+}
+
+/** A cell with something in marks, and the pieces it would be made of. */
+export type MarkedCell = FieldPlace & { parts: Part[] }
+
+/** Null when there is nothing in marks in it. */
+export function markedCell(view: SheetView, cell: string, marks: readonly [string, string]): MarkedCell | null {
+  const { row, col } = parseCell(cell)
+  const there = cellAt(view, row, col)
+  if (!there || there.formula || !hasMarks(there.text, marks)) return null
+  const nameOf = (text: string) => text.slice(marks[0].length, -marks[1].length).trim().replace(/\s+/g, " ")
+  return { sheet: view.name, cell, parts: markedIn(there.text, marks).map((p) => (p.marked ? blankPart(nameOf(p.text)) : textPart(p.text))) }
+}
+
+/** What is in marks on all sheets with nothing made of it yet: written once in the file, or by the answers of a list. */
+export function marksLeft(design: Design, views: readonly SheetView[], tables: readonly (readonly Layout[])[]): { once: MarkedCell[]; answers: MarkedCell[] } {
+  const all = views.flatMap((view, i) => {
+    const sheet = sheetIn(design, view.name)
+    return [...openMarks(sheet, view, tables[i] ?? [], design.blanks.marks)].flatMap((cell) => {
+      const { row, col } = parseCell(cell)
+      const marked = markedCell(view, cell, design.blanks.marks)
+      return marked ? [{ marked, inList: zoneOf(sheet.lists, row, col) === "list" }] : []
+    })
+  })
+  return { once: all.flatMap((m) => (m.inList ? [] : [m.marked])), answers: all.flatMap((m) => (m.inList ? [m.marked] : [])) }
+}
+
+/** Makes fields of what is in marks. A cell that something was made of already stays. */
+export const addMarked = (design: Design, marked: readonly MarkedCell[]): Design =>
+  marked.reduce((d, m) => (sheetIn(d, m.sheet).cells[m.cell] ? d : setParts(d, m.sheet, m.cell, m.parts)), design)
+
+/** The names of the fields among some pieces, each once. */
+export const blanksIn = (parts: readonly Part[]): string[] => [...new Set(parts.flatMap((p) => (p.kind === "blank" ? [p.name] : [])))]
 
 /** "A3", "A3, B4 and “Costs” C5": the cells of a field. The sheet is said when it is another one than the first. */
 export function placesText(places: readonly FieldPlace[]): string {

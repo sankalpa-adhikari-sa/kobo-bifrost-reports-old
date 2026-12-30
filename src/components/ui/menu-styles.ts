@@ -53,6 +53,7 @@ export const menu = stylex.create({
   icon: { flexShrink: 0, color: colors.mutedForeground },
   text: { flexGrow: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   end: { flexShrink: 0, marginInlineStart: "auto", color: colors.mutedForeground },
+  hint: { maxWidth: 130, paddingInlineStart: space[2], overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: font.xs },
   /** A checkbox at the start of a row, where the menu stays open for more choices. */
   box: {
     display: "grid",

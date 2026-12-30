@@ -337,6 +337,10 @@ pub enum Part {
     /// A field of an Excel file: what `SheetBlanks::written` has for this name.
     Blank {
         name: String,
+        /// The field that stood here before it was given the text of this one, for people to know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        was: Option<String>,
     },
 }
 
@@ -603,7 +607,7 @@ impl Design {
         cells.sort_by_key(|(sheet, (address, _))| (*sheet, CellRef::parse(address).map(|at| (at.row, at.col))));
         let mut names: Vec<&str> = Vec::new();
         for part in cells.into_iter().flat_map(|(_, (_, c))| &c.parts).chain(&self.file_name) {
-            if let Part::Blank { name } = part
+            if let Part::Blank { name, .. } = part
                 && !names.contains(&name.as_str())
             {
                 names.push(name);

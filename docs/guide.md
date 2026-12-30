@@ -38,6 +38,7 @@ Some of what is in the file is not in the form, such as the place, the day or wh
 
 - Fields with the same name have the same text, on all sheets. Write it once.
 - A field you leave empty stays marked in the file, so you can also finish it in Excel.
+- In **Set up**, the tab **Fields** lists all of them, shows which are written, and is a place to write them. You can also click a cell and write its fields there. On the sheet they are yellow until you write them, then light green. One you leave empty on purpose is grey. A blue dot is on a field that you changed to another one; hold the mouse over it to see which one it was. A dashed line is around what is in marks in the file but not used yet: write it, or drag a question onto it.
 - Other marks work too: `{place}`, `{{place}}`, `«place»`, `<place>`, or your own.
 - Any other cell can be a field as well, without marks in the file. Your own file is not changed.
 - The fields in the row of a list show what goes into its columns. Those get answers, so the app does not ask for them.
@@ -45,11 +46,14 @@ Some of what is in the file is not in the form, such as the place, the day or wh
 | You want | Where |
 | --- | --- |
 | The same text in fields with different names | **⋯** beside the field, then **Same text as** |
+| Another name for a field | **Set up**, click the cell, then **⌄** beside the field. In **Name** you can also choose another field, and both have the same text. When there are many, type a part of its name or of what is written in it |
+| To know which field it was before you chose another one | **Changed from** under its value, or **Also for** in the tab **Fields**. The arrow beside it changes it back |
 | Another text in each cell of a field, such as three people who sign | **⋯**, then **Write each cell on its own** |
 | Nothing in the file for a field | **⋯**, then **Leave it empty in the file** |
 | To write a cell that has no marks | **Set up**, click the cell, then **Field** |
 | An answer of the form in the place of a field | **Set up**, then drag the question onto the cell |
-| Other marks, or fields in a report you made before the app had them | **Set up**, then **Find them in the file** in **File** |
+| To be asked for the fields in a report you made before the app had them | **Set up**, then **Fields**, then **Ask me** |
+| Other marks than `[ ]` | **Set up**, then **Fields**, and choose what they look like at the bottom. **Something else…** is for your own |
 
 When a report makes several files, a field is the same in all of them. For what is different in each, use an answer.
 

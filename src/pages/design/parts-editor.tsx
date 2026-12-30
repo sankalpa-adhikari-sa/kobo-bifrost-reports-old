@@ -6,22 +6,37 @@ import { draggable, dropTargetForElements } from "@atlaskit/pragmatic-drag-and-d
 import { combine } from "@atlaskit/pragmatic-drag-and-drop/utils/combine"
 import * as stylex from "@stylexjs/stylex"
 import { Calculator, ChevronDown, GripVertical, Hash, PencilLine, Plus, Sparkles, Trash2, Type } from "lucide-react"
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react"
+import { type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react"
 
 import { KindIcon } from "@/components/kind-icon"
 import { QuestionPicker } from "@/components/question-picker"
 import { Button } from "@/components/ui/button"
-import { Field, Input, TextArea } from "@/components/ui/controls"
+import { Input, TextArea } from "@/components/ui/controls"
+import { IconButton } from "@/components/ui/icon-button"
 import { Menu } from "@/components/ui/menu"
 import type { Auto } from "@/lib/bindings/Auto"
+import type { Design } from "@/lib/bindings/Design"
 import type { Format } from "@/lib/bindings/Format"
 import type { Part } from "@/lib/bindings/Part"
 import { autoNames, autoPart, fieldPart, leaveField, sheetFields, sumPart, textPart, writeField } from "@/lib/design"
+import { FieldState, useLong } from "@/pages/sheet-field"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { partName } from "./chips"
 import { useEditor } from "./context"
 import { FormatOptions, SumOptions } from "./format-options"
+
+/** For the fields among the pieces: what people write themselves into an Excel file. */
+export type FieldTools = {
+  onAdd: () => void
+  onRename: (from: string, to: string) => void
+  /** Makes a field of what is only marked in the file so far, before it is written. */
+  use?: (design: Design, name: string) => Design
+  /** Under the value of one of the pieces. */
+  about?: (name: string, index: number) => ReactNode
+  /** The pieces are only in the file so far: there is nothing to take out. */
+  unused?: boolean
+}
 
 type Props = {
   parts: Part[]
@@ -33,8 +48,8 @@ type Props = {
   sums?: readonly string[]
   /** How a new piece is written at first. */
   usual?: (part: Part) => Part
-  /** For an Excel file: fields that people write themselves. */
-  fields?: { onAdd: () => void; onRename: (from: string, to: string) => void }
+  /** Only for an Excel file. */
+  fields?: FieldTools
 }
 
 export function PartsEditor({ parts, onChange, many, autos, sums, usual, fields }: Props) {
@@ -65,7 +80,7 @@ export function PartsEditor({ parts, onChange, many, autos, sums, usual, fields 
               part={part}
               many={many}
               sums={sums}
-              onRename={fields?.onRename}
+              fields={fields}
               alone={parts.length === 1}
               open={open === i}
               onOpen={() => setOpen(open === i ? null : i)}
@@ -134,7 +149,7 @@ type RowProps = {
   part: Part
   many: boolean
   sums?: readonly string[]
-  onRename?: (from: string, to: string) => void
+  fields?: FieldTools
   /** Nothing else is in the cell. */
   alone: boolean
   open: boolean
@@ -144,7 +159,7 @@ type RowProps = {
   onMove: (from: number, to: (parts: Part[]) => Part[]) => void
 }
 
-function PartRow({ index, list, part, many, sums, onRename, alone, open, onOpen, onChange, onRemove, onMove }: RowProps) {
+function PartRow({ index, list, part, many, sums, fields, alone, open, onOpen, onChange, onRemove, onMove }: RowProps) {
   const { catalog, design } = useEditor()
   const row = useRef<HTMLLIElement>(null)
   const grip = useRef<HTMLSpanElement>(null)
@@ -189,7 +204,7 @@ function PartRow({ index, list, part, many, sums, onRename, alone, open, onOpen,
           <Input aria-label="Text" value={part.text} placeholder="Type some text" onValueChange={(text) => onChange({ ...part, text }, `text-${list}-${index}`)} style={styles.textInput} />
         ) : (
           <button type="button" aria-expanded={formatted ? open : undefined} disabled={!formatted} onClick={onOpen} {...stylex.props(styles.name)}>
-            {question ? <KindIcon kind={question.field.kind} /> : part.kind === "sum" ? <Calculator size={14} aria-hidden {...stylex.props(styles.faint)} /> : part.kind === "blank" ? <PencilLine size={14} aria-hidden {...stylex.props(styles.field)} /> : <Hash size={14} aria-hidden {...stylex.props(styles.faint)} />}
+            {question ? <KindIcon kind={question.field.kind} /> : part.kind === "sum" ? <Calculator size={14} aria-hidden {...stylex.props(styles.faint)} /> : part.kind === "blank" ? <FieldState design={design} name={part.name} /> : <Hash size={14} aria-hidden {...stylex.props(styles.faint)} />}
             <span {...stylex.props(styles.label, missing && styles.missing)}>
               {partName(part, catalog)}
               {missing && " (no longer in the form)"}
@@ -197,18 +212,14 @@ function PartRow({ index, list, part, many, sums, onRename, alone, open, onOpen,
             {formatted && <ChevronDown size={14} aria-hidden {...stylex.props(styles.faint, open && styles.turned)} />}
           </button>
         )}
-        <Button variant="ghost" size="iconSm" icon={Trash2} aria-label="Remove" onClick={onRemove} />
+        {!fields?.unused && <Button variant="ghost" size="iconSm" icon={Trash2} aria-label="Remove" onClick={onRemove} />}
       </div>
       {open && part.kind === "sum" && (
         <div {...stylex.props(styles.options)}>
           <SumOptions formula={part.formula} names={sums ?? []} onFormula={(formula) => onChange({ ...part, formula }, `sum-${list}-${index}`)} format={part.format} onChange={setFormat} />
         </div>
       )}
-      {open && part.kind === "blank" && (
-        <div {...stylex.props(styles.options)}>
-          <FieldOptions key={part.name} name={part.name} onRename={onRename} />
-        </div>
-      )}
+      {part.kind === "blank" && <FieldBoxes name={part.name} index={index} open={open} fields={fields} />}
       {open && part.kind !== "text" && part.kind !== "sum" && part.kind !== "blank" && formatted && (
         <div {...stylex.props(styles.options)}>
           <FormatOptions
@@ -231,40 +242,56 @@ function PartRow({ index, list, part, many, sums, onRename, alone, open, onOpen,
   )
 }
 
-/** What a field is called, and what is written into it now. */
-function FieldOptions({ name, onRename }: { name: string; onRename?: (from: string, to: string) => void }) {
+/** A field of the cell: what is written into it, and what it is called when it is open. */
+function FieldBoxes({ name, index, open, fields }: { name: string; index: number; open: boolean; fields?: FieldTools }) {
   const { design, change } = useEditor()
-  const [typed, setTyped] = useState(name)
-  const others = sheetFields(design).filter((f) => f.name !== name)
-  // Taken when the person is done typing: half a name could be the one of another field.
-  const done = () => {
-    const next = typed.trim().replace(/\s+/g, " ")
-    if (next && next !== name) onRename?.(name, next)
-    else setTyped(name)
+  const id = useId()
+  const [typed, setTyped] = useState<string | null>(null)
+  const value = design.blanks.written[name] ?? ""
+  const { long, onBlur } = useLong(value, 30)
+  const box = {
+    id: `${id}-value`,
+    "aria-label": `Value of ${name}`,
+    value,
+    placeholder: design.blanks.without.includes(name) ? "Left empty" : "Not written yet",
+    onValueChange: (text: string) => change((d) => writeField(leaveField(fields?.use?.(d, name) ?? d, name, false), name, text), `write-${name}`),
+    onBlur,
   }
-  const left = design.blanks.without.includes(name)
-  const text = design.blanks.written[name] ?? ""
-  const write = (next: string) => change((d) => writeField(leaveField(d, name, false), name, next), `write-${name}`)
-  const Text = text.includes("\n") || text.length > 34 ? TextArea : Input
+  // Taken when the person is done typing: half a name could be the one of another field.
+  const rename = () => {
+    const next = (typed ?? "").trim().replace(/\s+/g, " ")
+    if (next && next !== name) fields?.onRename(name, next)
+    setTyped(null)
+  }
+  const others = sheetFields(design).filter((f) => f.name !== name)
+  const about = fields?.about?.(name, index)
   return (
-    <div {...stylex.props(styles.editor)}>
-      <Field label="Name" help="Fields with the same name have the same text.">
-        <Input value={typed} onValueChange={setTyped} onBlur={done} onKeyDown={(e) => e.key === "Enter" && done()} />
-      </Field>
-      {others.length > 0 && onRename && (
-        <Menu
-          align="start"
-          trigger={
-            <Button size="sm" variant="ghost" style={styles.same}>
-              Same text as another field…
-            </Button>
-          }
-          items={others.map((f) => ({ label: f.name, onClick: () => onRename(name, f.name) }))}
-        />
+    <div {...stylex.props(styles.boxes)}>
+      <label htmlFor={box.id} {...stylex.props(styles.boxLabel)}>
+        Value
+      </label>
+      {long ? <TextArea {...box} /> : <Input {...box} style={styles.box} />}
+      {about && <div {...stylex.props(styles.about)}>{about}</div>}
+      {open && (
+        <>
+          <label htmlFor={`${id}-name`} {...stylex.props(styles.boxLabel)}>
+            Name
+          </label>
+          <div {...stylex.props(styles.nameBox)}>
+            <Input id={`${id}-name`} value={typed ?? name} onValueChange={setTyped} onBlur={rename} onKeyDown={(e) => e.key === "Enter" && rename()} style={[styles.box, others.length > 0 && styles.boxWithMenu]} />
+            {others.length > 0 && (
+              <div {...stylex.props(styles.names)}>
+                <Menu
+                  search="Search fields"
+                  trigger={<IconButton variant="ghost" icon={ChevronDown} label="Choose another field" style={styles.namesButton} />}
+                  items={others.map((f) => ({ label: f.name, hint: design.blanks.written[f.name]?.trim(), onClick: () => fields?.onRename(name, f.name) }))}
+                />
+              </div>
+            )}
+          </div>
+          <p {...stylex.props(styles.about)}>Same name, same value.</p>
+        </>
       )}
-      <Field label="Text" help="You are asked for it before a file is made. What you write is kept for the next one.">
-        <Text value={text} placeholder={left ? "Left empty" : "Not written yet"} onValueChange={write} />
-      </Field>
     </div>
   )
 }
@@ -281,10 +308,16 @@ const styles = stylex.create({
   label: { flexGrow: 1, minWidth: 0, overflowWrap: "anywhere", lineHeight: 1.35 },
   missing: { color: colors.destructive },
   faint: { flexShrink: 0, color: colors.mutedForeground },
-  field: { flexShrink: 0, color: "#b7791f" },
-  same: { alignSelf: "flex-start", marginTop: -4, color: colors.mutedForeground },
   turned: { transform: "rotate(180deg)" },
   textInput: { flexGrow: 1, height: 28, marginBlock: 3 },
   options: { padding: space[3], borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border },
+  boxes: { display: "grid", gridTemplateColumns: "38px minmax(0, 1fr)", columnGap: space[2], rowGap: space[1.5], paddingInline: space[2], paddingBottom: space[2] },
+  boxLabel: { fontSize: font.xs, lineHeight: "28px", color: colors.mutedForeground },
+  box: { height: 28 },
+  boxWithMenu: { paddingInlineEnd: 30 },
+  nameBox: { position: "relative" },
+  names: { position: "absolute", insetInlineEnd: 2, top: 2 },
+  namesButton: { width: 24, height: 24 },
+  about: { gridColumn: 2, fontSize: font.xs, lineHeight: 1.45, color: colors.mutedForeground },
   add: { display: "flex", flexWrap: "wrap", gap: space[1.5] },
 })

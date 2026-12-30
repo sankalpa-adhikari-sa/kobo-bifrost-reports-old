@@ -1,24 +1,22 @@
 // Before an Excel file is made: the fields that are marked in it, such as a place or a date.
 import * as stylex from "@stylexjs/stylex"
-import { Ban, CircleCheckBig, Copy, CopyX, Ellipsis, Eraser, Eye, EyeOff, FileSpreadsheet, SlidersHorizontal } from "lucide-react"
+import { CircleCheckBig, Eraser, Eye, FileSpreadsheet, SlidersHorizontal } from "lucide-react"
 import { useMemo } from "react"
 
 import { LinkButton } from "@/components/link-button"
 import { useRun } from "@/components/run"
 import { Button } from "@/components/ui/button"
-import { Field, Input, TextArea } from "@/components/ui/controls"
 import { Empty } from "@/components/ui/feedback"
-import { IconButton } from "@/components/ui/icon-button"
-import { Menu, type MenuEntry } from "@/components/ui/menu"
 import { Page, Panel } from "@/components/ui/page"
 import { toast } from "@/components/ui/toast"
 import type { Design } from "@/lib/bindings/Design"
 import type { Report } from "@/lib/bindings/Report"
-import { isUnwritten, leaveField, noField, placesText, renameField, type SheetField, sheetFields, splitField, titleOf, writeField } from "@/lib/design"
+import { isUnwritten, placesText, replacedFields, type SheetField, sheetFields, titleOf } from "@/lib/design"
 import { plural } from "@/lib/format"
 import { sentence } from "@/lib/sentence"
 
 import { useDesignHistory } from "./design/history"
+import { SheetFieldInput } from "./sheet-field"
 import { AskFields, writeStyles } from "./write-fields"
 
 export function WriteSheet({ report }: { report: Report }) {
@@ -76,7 +74,7 @@ export function WriteSheet({ report }: { report: Report }) {
             {fields
               .filter((f) => (f.places[0]?.sheet ?? "") === sheet)
               .map((f) => (
-                <OneField key={f.name} field={f} fields={fields} report={report} design={design} change={change} />
+                <SheetFieldInput key={f.name} field={f} fields={fields} views={report.sheets} design={design} change={change} about={about(f, report, design)} wide={70} />
               ))}
           </AskFields>
         </Panel>
@@ -94,70 +92,18 @@ export function WriteSheet({ report }: { report: Report }) {
   )
 }
 
-type FieldProps = {
-  field: SheetField
-  fields: readonly SheetField[]
-  report: Report
-  design: Design
-  change: (change: (design: Design) => Design, tag?: string | null) => void
-}
-
-function OneField({ field, fields, report, design, change }: FieldProps) {
-  const { name, places } = field
-  const value = design.blanks.written[name] ?? ""
-  const out = design.blanks.without.includes(name)
-  const set = (text: string) => change((d) => writeField(d, name, text), `write-${name}`)
-  const long = value.includes("\n") || value.length > 70
-  const others = fields.filter((f) => f.name !== name)
-  // For what takes the field off the page.
-  const changeAndSay = (next: (design: Design) => Design, title: string, description: string) => {
-    const before = design
-    change(next)
-    toast.done(title, { description, action: { label: "Undo", onClick: () => change(() => before) } })
-  }
-
-  const items: MenuEntry[] = [
-    { label: "Leave it empty in the file", icon: EyeOff, onClick: () => change((d) => leaveField(d, name, true)) },
-    ...(others.length > 0 ? [{ label: "Same text as", icon: Copy, items: others.map((f) => ({ label: f.name, onClick: () => changeAndSay((d) => renameField(d, name, f.name), `“${name}” now has the text of “${f.name}”`, "You write it once for both.") })) }] : []),
-    ...(places.length > 1 ? [{ label: "Write each cell on its own", icon: CopyX, onClick: () => change((d) => splitField(d, report.sheets, name)) }] : []),
-    "separator",
-    {
-      label: "This is no field",
-      icon: Ban,
-      onClick: () => changeAndSay((d) => noField(d, name), `“${name}” is not asked for any more`, "The text stays as it is in the file."),
-    },
-  ]
-  return (
-    <div {...stylex.props(writeStyles.one, long && writeStyles.wide)}>
-      <Field label={<span {...stylex.props(writeStyles.label, styles.beside, out && writeStyles.out)}>{name}</span>} help={out ? "It is left empty in the file." : about(field, report, design)}>
-        {!out && (long ? <TextArea value={value} onValueChange={set} /> : <Input value={value} onValueChange={set} />)}
-      </Field>
-      {out ? (
-        <Button size="sm" variant="ghost" icon={Eye} aria-label={`Write something: ${name}`} onClick={() => change((d) => leaveField(d, name, false))} style={writeStyles.leave}>
-          Write something
-        </Button>
-      ) : (
-        <div {...stylex.props(styles.more)}>
-          <Menu trigger={<IconButton variant="ghost" size="iconSm" icon={Ellipsis} label={`More for ${name}`} />} items={items} />
-        </div>
-      )}
-    </div>
-  )
-}
-
 /** Where the text goes, so people know which field it is. */
 function about(field: SheetField, report: Report, design: Design): string {
   const { places } = field
   const [first] = places
   if (!first) return "In the name of the file."
-  if (places.length > 1) return `The same in ${placesText(places)}.`
+  if (places.length > 1) {
+    // Someone may look for a field that has the text of this one now.
+    const others = new Set(replacedFields(design, report.sheets).flatMap((r) => (r.name === field.name ? [`“${r.was}”`] : [])))
+    return `The same in ${placesText(places)}.${others.size > 0 ? ` Also for ${[...others].join(", ")}.` : ""}`
+  }
   const view = report.sheets.find((s) => s.name === first.sheet)
   const words = sentence(field) || (view && !field.before.trim() && !field.after.trim() ? titleOf(design, view, first.cell) : "")
   // One made in the app may be called that.
   return words ? `${words} (${first.cell})` : field.name === `Cell ${first.cell}` ? "" : `Cell ${first.cell}`
 }
-
-const styles = stylex.create({
-  beside: { paddingInlineEnd: 32 },
-  more: { position: "absolute", insetInlineEnd: 0, top: -4 },
-})

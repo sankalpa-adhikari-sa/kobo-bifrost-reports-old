@@ -157,6 +157,11 @@ export const queries = {
   /** The sheets of its file with the columns that a design adds to them. */
   sheets: (id: number, design: Design) =>
     queryOptions({ queryKey: ["report", id, "sheets", columnsKey(design)], queryFn: () => invoke<Sheets>("get_sheets", { id, design }), gcTime: 3_600_000 }),
+  /** A design with all the fields that its Excel file has in marks, also those nothing was made of. */
+  fields: (id: number, design: Design) => {
+    const key = JSON.stringify([design.blanks.marks, design.sheets.map((s) => [s.name, s.added, s.lists, Object.keys(s.cells)])])
+    return queryOptions({ queryKey: ["report", id, "fields", key], queryFn: () => api.findFields(id, design, design.blanks.marks) })
+  },
   people: (uid: string) => queryOptions({ queryKey: ["people", uid], queryFn: () => afterSaving(() => invoke<People>("get_people", { uid, progress: channel() })) }),
   /** Never one from before: what is written elsewhere would be lost when it is saved again. */
   person: (uid: string, id: number) =>

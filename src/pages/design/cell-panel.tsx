@@ -1,40 +1,54 @@
 import * as stylex from "@stylexjs/stylex"
-import { useMutation } from "@tanstack/react-query"
 import { MousePointerClick, PencilLine } from "lucide-react"
 
 import { useNepal } from "@/components/country"
 import { Button } from "@/components/ui/button"
 import { Field, Select } from "@/components/ui/controls"
 import { Notice } from "@/components/ui/feedback"
-import { toast } from "@/components/ui/toast"
-import { api } from "@/lib/api"
 import type { Auto } from "@/lib/bindings/Auto"
-import { cellAt, hasMarks, makeField, placeOf, renameField, setCell, setParts, sheetIn, titleBeside, zoneOf } from "@/lib/design"
+import type { Design } from "@/lib/bindings/Design"
+import { addMarked, blanksIn, cellAt, changeBack, makeField, markedCell, openMarks, placeOf, renameField, setCell, setParts, sheetFields, titleBeside, zoneOf } from "@/lib/design"
 import { cellName, columnName, parseCell } from "@/lib/format"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
 import { ColumnTools, isInColumn } from "./column-tools"
 import { type SheetEditor, useEditor, useSheet } from "./context"
+import { ChangedFrom, has, NotAsked, Places, useMarksLeft } from "./fields-panel"
 import { PartsEditor } from "./parts-editor"
 
-export function CellPanel() {
+/** `onFields`: shows all fields of the file. */
+export function CellPanel({ onFields }: { onFields: () => void }) {
   const { change, design } = useEditor()
   const editor = useSheet()
   const nepal = useNepal()
-  const { cell, sheet, view, list, table } = editor
+  const { cell, sheet, view, list, table, tables, replaced } = editor
+  const { unused } = useMarksLeft()
   if (!cell) {
+    const some = sheetFields(design).length > 0 || openMarks(sheet, view, tables, design.blanks.marks).size > 0
     return (
       <div {...stylex.props(styles.none)}>
         <MousePointerClick size={22} aria-hidden />
         <p>Click a cell to see or change what goes into it.</p>
+        {some && (
+          <Button size="sm" icon={PencilLine} onClick={onFields}>
+            Fields you write yourself
+          </Button>
+        )}
       </div>
     )
   }
   const { row, col } = parseCell(cell)
   const zone = zoneOf(sheet.lists, row, col)
   const across = list?.across
-  const parts = sheet.cells[cell]?.parts ?? []
+  const own = sheet.cells[cell]?.parts ?? []
   const inFile = cellAt(view, row, col)
+  const marked = markedCell(view, cell, design.blanks.marks)
+  // Without anything of its own, a cell shows the fields that are in the file.
+  const inMarks = own.length === 0 && zone !== "list" && zone !== "old" ? marked : null
+  const parts = inMarks?.parts ?? own
+  /** Makes fields of these marks, and of the same `name` in other cells. */
+  const use = (d: Design, name?: string) => addMarked(d, [...(inMarks ? [inMarks] : []), ...(name ? unused.filter((m) => has(m, name)) : [])])
+  const elsewhere = (name: string) => sheetFields(use(design, name)).find((f) => f.name === name)?.places.filter((p) => p.sheet !== sheet.name || p.cell !== cell) ?? []
   // The words above the column, or before the cell, tell people more than "C9".
   const inColumn = isInColumn(editor, row, col)
   const heading = table && inColumn ? headingOf(editor, table.header, col) : ""
@@ -47,6 +61,7 @@ export function CellPanel() {
       : zone === "head" || zone === "foot"
         ? [...letters, "groupNumber", "count", "today"]
         : ["today", "count"]
+  const isAsInFile = !!marked && zone !== "list" && JSON.stringify(own) === JSON.stringify(marked.parts)
   // Today is today for everybody.
   const isAbout = zone === "fixed" && sheet.lists.length > 1 && parts.some((p) => p.kind === "field" || (p.kind === "auto" && p.what !== "today"))
   const about = sheet.lists.some((l) => l.row === sheet.cells[cell]?.ofList) ? String(sheet.cells[cell]?.ofList) : ""
@@ -69,6 +84,7 @@ export function CellPanel() {
         <Notice>{across ? `Set up the list in column ${columnName(across.col)}. The columns after it are filled the same way.` : `Set up the list in row ${list?.row}. The rows under it are filled the same way.`}</Notice>
       ) : (
         <>
+          {inMarks && <NotAsked onAsk={() => change((d) => blanksIn(inMarks.parts).reduce(use, d))}>You are not asked for this when you create a file.</NotAsked>}
           <PartsEditor
             key={cell}
             parts={parts}
@@ -76,8 +92,21 @@ export function CellPanel() {
             autos={autos}
             onChange={(next, tag) => change((d) => setParts(d, sheet.name, cell, next), tag && `${cell}-${tag}`)}
             fields={{
-              onAdd: () => change((d) => makeField(d, view, cell)),
-              onRename: (from, to) => change((d) => renameField(d, from, to, { sheet: sheet.name, cell })),
+              use,
+              unused: !!inMarks,
+              onAdd: () => change((d) => makeField(use(d), view, cell)),
+              onRename: (from, to) => change((d) => renameField(use(d), from, to, { sheet: sheet.name, cell })),
+              about: (name, index) => {
+                const others = elsewhere(name)
+                const before = replaced.find((r) => r.place?.sheet === sheet.name && r.place.cell === cell && r.index === index)
+                if (!before && others.length === 0) return null
+                return (
+                  <>
+                    {before && <ChangedFrom was={before.was} onBack={() => change((d) => changeBack(d, before))} />}
+                    {others.length > 0 && <Places before="Also in" places={others} />}
+                  </>
+                )
+              },
             }}
           />
           {isAbout && (
@@ -90,43 +119,27 @@ export function CellPanel() {
             </Field>
           )}
           {parts.length === 0 && inFile?.formula && <Notice>There is a formula here. It keeps working, also when the list gets longer.</Notice>}
-          {parts.length === 0 && !inFile?.formula && inFile?.text && zone !== "list" && (
+          {parts.length === 0 && !inFile?.formula && inFile?.text && zone !== "list" && !marked && (
             <>
               <p {...stylex.props(styles.text)}>Now in the file: “{inFile.text}”. It stays unless you add something.</p>
-              {hasMarks(inFile.text, design.blanks.marks) ? (
-                <FindHere cell={cell} />
-              ) : (
-                <p {...stylex.props(styles.text)}>To write it anew for each file, add a “Field”.</p>
-              )}
+              <p {...stylex.props(styles.text)}>To write it anew for each file, add a “Field”.</p>
             </>
           )}
+          {zone === "list" && parts.length === 0 && marked && inFile && (
+            <p {...stylex.props(styles.text)}>
+              In the file: “{inFile.text}”. This {across ? "row" : "column"} stays empty until you put an answer here.
+            </p>
+          )}
           {parts.length > 0 && inFile?.formula && <Notice tone="warn">This replaces the formula that is in this cell.</Notice>}
-          {parts.length > 1 && (
+          {own.length > 1 && !isAsInFile && (
             <Button size="sm" variant="ghost" onClick={() => change((d) => setCell(d, sheet.name, cell, null))} style={styles.clear}>
-              Empty this cell
+              {zone !== "list" && inFile?.text ? "Put back what is in the file" : "Empty this cell"}
             </Button>
           )}
         </>
       )}
       {inColumn && <ColumnTools key={`${sheet.name}-${col}`} title={heading} />}
     </div>
-  )
-}
-
-/** For a cell whose text has marks that nothing was made of, such as a heading. */
-function FindHere({ cell }: { cell: string }) {
-  const { report, design, change } = useEditor()
-  const { sheet } = useSheet()
-  const find = useMutation({
-    mutationFn: () => api.findFields(report.info.id, design, design.blanks.marks, [sheet.name, cell]),
-    onSuccess: (found) => change((d) => setCell(d, sheet.name, cell, sheetIn(found, sheet.name).cells[cell] ?? null)),
-    onError: (e) => toast.problem(e),
-  })
-  const [open, close] = design.blanks.marks
-  return (
-    <Button size="sm" icon={PencilLine} pending={find.isPending} onClick={() => find.mutate()} style={styles.clear}>
-      Let me write what is in {open} {close}
-    </Button>
   )
 }
 

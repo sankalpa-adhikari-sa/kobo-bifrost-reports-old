@@ -45,7 +45,7 @@ pub fn pieces(text: &str, marks: &Marks) -> Option<Vec<Part>> {
                 if start > done {
                     parts.push(Part::Text { text: text[done..start].to_owned() });
                 }
-                parts.push(Part::Blank { name });
+                parts.push(Part::Blank { name, was: None });
                 done = end + close.len();
                 at = done;
             }
@@ -64,7 +64,7 @@ pub fn pieces(text: &str, marks: &Marks) -> Option<Vec<Part>> {
 
 fn names(row: &RowView, marks: &Marks) -> BTreeSet<String> {
     let parts = row.cells.iter().filter(|c| !c.formula).filter_map(|c| pieces(&c.text, marks)).flatten();
-    parts.filter_map(|p| if let Part::Blank { name } = p { Some(name) } else { None }).collect()
+    parts.filter_map(|p| if let Part::Blank { name, .. } = p { Some(name) } else { None }).collect()
 }
 
 /// Whether the rows under some headings are there to show what goes into a list, "[name]" in the
@@ -206,7 +206,7 @@ mod tests {
             .iter()
             .map(|p| match p {
                 Part::Text { text } => text.clone(),
-                Part::Blank { name } => format!("|{name}|"),
+                Part::Blank { name, .. } => format!("|{name}|"),
                 other => panic!("{other:?}"),
             })
             .collect()

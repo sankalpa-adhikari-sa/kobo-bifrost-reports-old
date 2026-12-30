@@ -13,6 +13,9 @@ import { cellName, columnName } from "@/lib/format"
 
 export type Place = { row: number; col: number }
 
+/** A cell as the file has it, for what is drawn in it. `room`: how far its text may run on over the next cells. */
+export type Inside = { text: string; look: CellStyle | undefined; zoom: number; width: number; room: number; height: number }
+
 export type GridHandle = {
   /** The cell under a point of the window. */
   at: (x: number, y: number) => Place | null
@@ -29,8 +32,8 @@ type Props = {
   target?: Place | null
   onSelect?: (place: Place) => void
   onKeyDown?: (event: KeyboardEvent) => void
-  /** What to draw in a filled cell instead of its text. Another function draws them all again. */
-  content?: (cell: string) => ReactNode
+  /** What to draw in a filled cell instead of its text, in the look of that cell. Another function draws them all again. */
+  content?: (cell: string, inside: Inside) => ReactNode
   filled?: ReadonlySet<string>
   /** What whole rows and columns turn into, to mark their numbers and letters. */
   rowZone?: (row: number) => Zone
@@ -232,7 +235,7 @@ type RowProps = {
   looks: CellStyle[]
   zoom: number
   isOld?: (row: number, col: number) => boolean
-  content?: (cell: string) => ReactNode
+  content?: Props["content"]
   filled?: ReadonlySet<string>
 }
 
@@ -256,7 +259,8 @@ const Row = memo(function Row({ row, top, height, lefts, rows, looks, zoom, isOl
         const width = (lefts[c.col - 1 + across] ?? lefts.at(-1) ?? 0) * zoom - left
         let tall = height
         for (let i = 1; i < down; i++) tall += (rows[row.row - 1 + i]?.height ?? 0) * zoom
-        const inside = filled?.has(name) ? content?.(name) : undefined
+        const own: Inside = { text: c.text, look, zoom, width, room: c.span || look?.wrap ? 0 : roomAfter(row, c.col, lefts, zoom), height: tall }
+        const inside = filled?.has(name) ? content?.(name, own) : undefined
         const [topLine, rightLine, bottomLine, leftLine] = look?.borders ?? [false, false, false, false]
         return (
           <div
@@ -277,7 +281,7 @@ const Row = memo(function Row({ row, top, height, lefts, rows, looks, zoom, isOl
                   .join(", ") || undefined,
             }}
           >
-            {inside ?? (c.text && <Text text={c.text} look={look} zoom={zoom} width={width} room={c.span || look?.wrap ? 0 : roomAfter(row, c.col, lefts, zoom)} height={tall} />)}
+            {inside ?? (c.text && <CellText {...own} />)}
           </div>
         )
       })}
@@ -294,10 +298,9 @@ function roomAfter(row: RowView, col: number, lefts: number[], zoom: number): nu
 const horizontal: Record<string, string> = { center: "center", centerContinuous: "center", right: "flex-end", fill: "flex-start", left: "flex-start" }
 const vertical: Record<string, string> = { center: "center", top: "flex-start", justify: "center", distributed: "center" }
 
-type TextProps = { text: string; look: CellStyle | undefined; zoom: number; width: number; room: number; height: number }
-
-function Text({ text, look, zoom, width, room, height }: TextProps) {
-  const number = /^[-+]?[\d,]*\.?\d+%?$/.test(text)
+/** The text of a cell the way the file shows it. `children`: that text in pieces of their own. */
+export function CellText({ text, look, zoom, width, room, height, children }: Inside & { children?: ReactNode }) {
+  const number = !children && /^[-+]?[\d,]*\.?\d+%?$/.test(text)
   const wrap = !!look?.wrap && !number
   const size = (look?.size ?? 11) * 1.333 * zoom
   // A number with its end cut off reads as another number, so it gets smaller instead.
@@ -322,7 +325,7 @@ function Text({ text, look, zoom, width, room, height }: TextProps) {
         rotate: look?.vertical ? "180deg" : undefined,
       }}
     >
-      <span {...stylex.props(wrap && styles.wrapped)}>{text}</span>
+      <span {...stylex.props(wrap && styles.wrapped)}>{children ?? text}</span>
     </div>
   )
 }

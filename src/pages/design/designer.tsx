@@ -8,7 +8,7 @@ import { WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 
 import { useNepal } from "@/components/country"
-import { type GridHandle, type Place, SheetGrid } from "@/components/sheet-grid"
+import { type GridHandle, type Inside, type Place, SheetGrid } from "@/components/sheet-grid"
 import { Button } from "@/components/ui/button"
 import { Notice, ProblemNotice, ProgressBar } from "@/components/ui/feedback"
 import { Page } from "@/components/ui/page"
@@ -21,15 +21,16 @@ import type { Layout } from "@/lib/bindings/Layout"
 import type { Part } from "@/lib/bindings/Part"
 import type { Preview } from "@/lib/bindings/Preview"
 import type { Report } from "@/lib/bindings/Report"
-import { addColumn, around, columnZone, drop, hasOnlyFields, landing, listAcross, listAt, listTitle, listWith, moveCell, placeOf, removeColumn, rowZone, setCell, setList, setParts, sheetIn, startList as startIn, whereUsed, withSuggested, zoneOf } from "@/lib/design"
+import { addColumn, around, blanksIn, columnZone, drop, hasOnlyFields, landing, listAcross, listAt, listTitle, listWith, markedCell, moveCell, openMarks, placeOf, removeColumn, replacedFields, rowZone, setCell, setList, setParts, sheetIn, startList as startIn, whereUsed, withSuggested, zoneOf } from "@/lib/design"
 import { capital, cellName, columnName, parseCell } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { AskClaude } from "./ask-claude"
 import { CellPanel } from "./cell-panel"
-import { CellChips, ListMark, partName } from "./chips"
+import { CellChips, CellLine, CellMarks, ListMark, partName } from "./chips"
 import { type Editor, EditorContext, SheetContext, type SheetEditor, useEditor, useSheet } from "./context"
 import { isDragged } from "./drag"
+import { FieldsPanel } from "./fields-panel"
 import { FilePanel } from "./file-panel"
 import { BottomBar, Frame, Result, Settings, useSetup, useZoom } from "./frame"
 import { ListPanel } from "./list-panel"
@@ -64,11 +65,12 @@ export function Designer() {
   return word ? <WordDesigner key={key} report={report.data} form={form.data} view={word} /> : <SheetDesigner key={key} report={report.data} form={form.data} />
 }
 
-type Tab = "cell" | "list" | "file"
+type Tab = "cell" | "list" | "fields" | "file"
 
 const tabs: { value: Tab; label: string }[] = [
   { value: "cell", label: "Cell" },
   { value: "list", label: "List" },
+  { value: "fields", label: "Fields" },
   { value: "file", label: "File" },
 ]
 
@@ -85,14 +87,16 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   const { design, change, amend } = history
   const client = useQueryClient()
   const drawn = useQuery({ ...queries.sheets(id, design), placeholderData: keepPreviousData }).data ?? report
-  const sheets = drawn.sheets.filter((s) => !s.hidden)
+  const sheets = useMemo(() => drawn.sheets.filter((s) => !s.hidden), [drawn])
+  const layouts = useMemo(() => drawn.layouts.filter((_, i) => !drawn.sheets[i]?.hidden), [drawn])
+  const replaced = useMemo(() => replacedFields(design, sheets), [design, sheets])
   const [tab, setTab] = useState<Tab>("cell")
   const [sheetName, setSheetName] = useState(() => design.sheets.find((s) => sheets.some((v) => v.name === s.name))?.name ?? sheets[0]?.name ?? "")
   const [selected, setSelected] = useState<Place | null>(null)
   const [zoom, changeZoom] = useZoom("zoom", 0.8)
 
   const view = sheets.find((s) => s.name === sheetName) ?? sheets[0]
-  const tables = drawn.layouts[drawn.sheets.findIndex((s) => s.name === view?.name)] ?? noTables
+  const tables = layouts[sheets.findIndex((s) => s.name === view?.name)] ?? noTables
   const sheet = useMemo(() => sheetIn(design, view?.name ?? ""), [design, view?.name])
   const cell = selected ? cellName(selected.row, selected.col) : null
   const { list, table } = around(sheet, tables, selected?.row ?? null)
@@ -108,8 +112,17 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
     if (tab !== "file") setTab("cell")
   }
 
-  /** For clicks. With the lists open an empty cell stands for its list, or for the place of a new one. */
-  const select = (place: Place) => (tab === "list" && !sheet.cells[cellName(place.row, place.col)] ? setSelected(place) : show(place))
+  /**
+   * For clicks. With the lists open an empty cell stands for its list, or for the place of a new one;
+   * with the fields open one that has some shows them there.
+   */
+  const select = (place: Place) => {
+    const name = cellName(place.row, place.col)
+    const parts = sheet.cells[name]?.parts ?? (view && markedCell(view, name, design.blanks.marks)?.parts) ?? []
+    const stays = tab === "list" ? !sheet.cells[name] : tab === "fields" && blanksIn(parts).length > 0
+    if (stays) setSelected(place)
+    else show(place)
+  }
 
   /** Puts something into a cell, then writes it the way the old entries there are written. */
   const place = (part: Part, at: Place) => {
@@ -221,6 +234,13 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   }
   const editor: Editor = { report, design, change, catalog, languages: form.schema.languages, used, autos: (list?.group ? inGroups : always).filter((a) => nepal || a !== "groupLetter"), put }
   const inSheet: SheetEditor = {
+    sheets,
+    layouts,
+    replaced,
+    showCell: (place) => {
+      setSheetName(place.sheet)
+      setSelected(parseCell(place.cell))
+    },
     view,
     tables,
     sheet,
@@ -267,8 +287,9 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
                 />
               </div>
               <Settings tabs={tabs} tab={tab} onTab={setTab}>
-                {tab === "cell" && <CellPanel />}
+                {tab === "cell" && <CellPanel onFields={() => setTab("fields")} />}
                 {tab === "list" && <ListPanel key={view.name} />}
+                {tab === "fields" && <FieldsPanel />}
                 {tab === "file" && <FilePanel />}
               </Settings>
             </div>
@@ -361,8 +382,9 @@ function Board({
   onMove: (from: string, at: Place) => void
   onClear: () => void
 }) {
-  const { catalog } = useEditor()
+  const { catalog, design } = useEditor()
   const { view, sheet, tables, list } = useSheet()
+  const { marks } = design.blanks
   const grid = useRef<GridHandle>(null)
   const [target, setTarget] = useState<Place | null>(null)
 
@@ -400,13 +422,17 @@ function Board({
     )
   }, [])
 
-  const filled = useMemo(() => new Set(Object.keys(sheet.cells)), [sheet.cells])
+  const open = useMemo(() => openMarks(sheet, view, tables, marks), [sheet, view, tables, marks])
+  const filled = useMemo(() => new Set([...Object.keys(sheet.cells), ...open]), [sheet.cells, open])
   const content = useCallback(
-    (name: string) => {
-      const inside = sheet.cells[name]
-      return inside && <CellChips cell={name} content={inside} catalog={catalog} zoom={zoom} />
+    (name: string, inside: Inside) => {
+      const parts = sheet.cells[name]
+      if (!parts) return <CellMarks marks={marks} inside={inside} />
+      const { row, col } = parseCell(name)
+      const Drawn = zoneOf(sheet.lists, row, col) === "list" ? CellChips : CellLine
+      return <Drawn cell={name} content={parts} catalog={catalog} inside={inside} />
     },
-    [sheet.cells, catalog, zoom],
+    [sheet.cells, sheet.lists, catalog, marks],
   )
   const rows = useCallback((row: number) => rowZone(sheet.lists, row), [sheet.lists])
   const columns = useCallback((col: number) => columnZone(list, col), [list])

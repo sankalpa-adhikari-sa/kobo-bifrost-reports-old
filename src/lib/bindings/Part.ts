@@ -2,4 +2,8 @@
 import type { Auto } from "./Auto";
 import type { Format } from "./Format";
 
-export type Part = { "kind": "text", text: string, } | { "kind": "field", key: string, format: Format, } | { "kind": "auto", what: Auto, format: Format, } | { "kind": "sum", formula: string, format: Format, } | { "kind": "blank", name: string, };
+export type Part = { "kind": "text", text: string, } | { "kind": "field", key: string, format: Format, } | { "kind": "auto", what: Auto, format: Format, } | { "kind": "sum", formula: string, format: Format, } | { "kind": "blank", name: string, 
+/**
+ * The field that stood here before it was given the text of this one, for people to know.
+ */
+was?: string, };

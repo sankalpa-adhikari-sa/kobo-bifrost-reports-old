@@ -146,7 +146,7 @@ mod tests {
             Backup::new("now".into(), vec![], vec![report], vec![], vec![], vec![]).format
         };
         assert_eq!(of(Design::default()), WITHOUT_BLANKS);
-        let field = crate::report::model::Part::Blank { name: "place".into() };
+        let field = crate::report::model::Part::Blank { name: "place".into(), was: Some("town".into()) };
         assert_eq!(of(Design { file_name: vec![field], ..Default::default() }), FORMAT);
     }
 }

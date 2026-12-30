@@ -1204,8 +1204,8 @@ fn a_field_nobody_wrote_stays_marked() {
     design.blanks.without = vec!["कर्मचारी".into()];
     design.file_name = vec![
         Part::Text { text: "सूची ".into() },
-        Part::Blank { name: "मिति".into() },
-        Part::Blank { name: "स्थान".into() },
+        Part::Blank { name: "मिति".into(), was: None },
+        Part::Blank { name: "स्थान".into(), was: None },
     ];
     let (views, outcome) = fill_fields(&template, &design);
     assert_eq!((views[0].text(3, 1), views[0].text(4, 1)), ("स्थान: [स्थान]", "मिति आज को सूची, [स्थान]"));
@@ -1235,7 +1235,7 @@ fn fields_have_the_marks_of_the_file() {
     // Other marks take the place of what was found with the old ones, but not of what someone set up.
     let template = office::office(&[("स्थान:", "[स्थान] %गाउँ%"), ("मिति:", "[मिति]")]);
     let (mut design, views) = (with_fields(&template), sheets(&template));
-    design.sheets[0].cells.insert("A4".into(), cell(vec![Part::Blank { name: "दिन".into() }]));
+    design.sheets[0].cells.insert("A4".into(), cell(vec![Part::Blank { name: "दिन".into(), was: None }]));
     blanks::forget(&mut design, &views);
     design.blanks.marks = ("%".into(), "%".into());
     blanks::find(&mut design, &views);
@@ -1258,7 +1258,7 @@ fn a_newer_file_brings_its_own_fields() {
     let mut design = with_fields(&old);
     // Taken out by hand, and changed by hand.
     design.sheets[0].cells.remove("A12");
-    design.sheets[0].cells.insert("A4".into(), cell(vec![Part::Blank { name: "दिन".into() }]));
+    design.sheets[0].cells.insert("A4".into(), cell(vec![Part::Blank { name: "दिन".into(), was: None }]));
     write(&mut design, &[("स्थान", "यहाँ")]);
     let list: Vec<String> = design.sheets[0].cells.keys().filter(|a| a.ends_with('7')).cloned().collect();
     blanks::follow(&mut design, &sheets(&old), &sheets(&new));
@@ -1266,7 +1266,7 @@ fn a_newer_file_brings_its_own_fields() {
     let checklist = sheet("चेकलिस्ट").unwrap();
     assert!(!checklist.cells.contains_key("A12"), "taken out before, and the same in the new file");
     assert!(!checklist.cells.contains_key("A6"), "no longer in the file");
-    assert_eq!(checklist.cells["A4"].parts, [Part::Blank { name: "दिन".into() }]);
+    assert_eq!(checklist.cells["A4"].parts, [Part::Blank { name: "दिन".into(), was: None }]);
     assert!(list.iter().all(|a| checklist.cells.contains_key(a)), "answers stay");
     assert!(sheet("Two").is_none(), "nothing is left on it");
     assert_eq!(design.blank_names(), ["स्थान", "जिल्ला", "दिन", "भ्रमण"]);

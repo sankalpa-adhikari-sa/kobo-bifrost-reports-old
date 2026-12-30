@@ -10,6 +10,7 @@ import type { SheetDesign } from "@/lib/bindings/SheetDesign"
 import type { SheetView } from "@/lib/bindings/SheetView"
 import type { WordDesign } from "@/lib/bindings/WordDesign"
 import type { WordView } from "@/lib/bindings/WordView"
+import type { Replaced } from "@/lib/design"
 import type { Catalog } from "@/lib/questions"
 
 /** What setting up an Excel file and a Word file have in common. */
@@ -29,6 +30,13 @@ export type Editor = {
 
 /** The sheet on the screen: as it is in the file, the tables it seems to have, and its design. */
 export type SheetEditor = {
+  /** All that are not hidden, and the tables of each. */
+  sheets: readonly SheetView[]
+  layouts: readonly (readonly Layout[])[]
+  /** The fields of all sheets that were given the text of another one. */
+  replaced: readonly Replaced[]
+  /** Selects a cell, also on another sheet, and stays with the settings that are open. */
+  showCell: (place: { sheet: string; cell: string }) => void
   view: SheetView
   tables: readonly Layout[]
   sheet: SheetDesign

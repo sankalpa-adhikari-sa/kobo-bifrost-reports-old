@@ -6,7 +6,10 @@ import type { Layout } from "./bindings/Layout"
 import type { Part } from "./bindings/Part"
 import type { SheetView } from "./bindings/SheetView"
 import {
+  addMarked,
   blankPart,
+  blanksIn,
+  changeBack,
   drop,
   fieldPart,
   freeName,
@@ -15,10 +18,15 @@ import {
   leaveField,
   listAt,
   makeField,
+  markedCell,
+  markedIn,
+  marksLeft,
   noField,
+  openMarks,
   openTables,
   placesText,
   renameField,
+  replacedFields,
   setCell,
   setGroup,
   setParts,
@@ -54,7 +62,7 @@ const view: SheetView = {
 }
 const tables: Layout[] = [{ header: [5, 5], row: 7, lastRow: 7, headRow: 6 }]
 const parts = (...all: (string | Part)[]) => ({ parts: all.map((p) => (typeof p === "string" ? textPart(p) : p)) })
-const [year, place, day, name, phone, program] = ["year", "place", "day", "name, post", "phone", "program"].map(blankPart) as [Part, Part, Part, Part, Part, Part]
+const [year, place, day, name, phone, program] = ["year", "place", "day", "name, post", "phone", "program"].map((n) => blankPart(n)) as [Part, Part, Part, Part, Part, Part]
 const design: Design = {
   sheets: [
     { name: "Costs", lists: [], added: [], cells: { B2: parts("At ", place) } },
@@ -102,7 +110,7 @@ describe("fields", () => {
   it("have the same text once they have the same name", () => {
     const same = renameField(design, "day", "place")
     expect(names(same)).toEqual(["year", "place", "program", "name, post", "phone"])
-    expect(same.fileName).toEqual([textPart("List "), place])
+    expect(same.fileName).toEqual([textPart("List "), { ...place, was: "day" }])
     expect(same.blanks.written).toEqual(design.blanks.written)
     // The other way round the text goes along, and nothing of the old name stays.
     expect(renameField(design, "place", "day").blanks.written).toEqual({ day: "Hill Town", "name, post": "Asha" })
@@ -116,6 +124,47 @@ describe("fields", () => {
     expect(inList(next, "A2")).toContainEqual(place)
     expect(next.blanks.written).toMatchObject({ place: "Hill Town", town: "Hill Town" })
     expect(renameField(design, "day", "today", "fileName").fileName).toEqual([textPart("List "), blankPart("today")])
+  })
+
+  it("remember what they were before they got the text of another one", () => {
+    const at = { sheet: "List", cell: "A2" }
+    const same = renameField(renameField(design, "day", "phone", at), "phone", "mobile")
+    expect(inList(same, "A2")?.at(-1)).toEqual({ kind: "blank", name: "mobile", was: "day" })
+    // The one that gave its text was only called something else.
+    expect(inList(same, "B14")).toEqual([blankPart("mobile")])
+    const change = { name: "mobile", was: "day", place: at, index: 3 }
+    expect(replacedFields(same, [])).toEqual([change])
+    // Its own cell is still called "phone" in the file.
+    expect(replacedFields(same, [view])).toEqual([{ name: "mobile", was: "phone", place: { sheet: "List", cell: "B14" }, index: 0 }, change])
+    const back = changeBack(writeField(same, "mobile", "98"), change)
+    expect([inList(back, "A2"), back.blanks.written.day, back.blanks.written.mobile]).toEqual([inList(design, "A2"), undefined, "98"])
+    // Changed once more it is still the first one, and under its old name nothing is left to tell.
+    expect(inList(renameField(same, "mobile", "place", at), "A2")).toEqual([textPart("Place: "), place, textPart(", on "), { ...place, was: "day" }])
+    expect(replacedFields(renameField(same, "mobile", "day", at), [view])).toEqual([])
+    // Names from the app say nothing.
+    const own = renameField(setParts(design, "List", "D3", [blankPart("Cell D3")]), "Cell D3", "day", { sheet: "List", cell: "D3" })
+    expect(inList(own, "D3")).toEqual([day])
+  })
+
+  it("take their text along when nothing else has their name", () => {
+    const at = { sheet: "List", cell: "B14" }
+    const same = setParts(renameField(design, "phone", "day", at), "List", "A2", [textPart("-")])
+    const last = writeField({ ...same, fileName: [] }, "day", "98")
+    const back = changeBack(last, { name: "day", was: "phone", place: at, index: 0 })
+    expect([inList(back, "B14"), back.blanks.written.phone, "day" in back.blanks.written]).toEqual([[phone], "98", false])
+    expect(changeBack(last, { name: "day", was: "phone", place: at, index: 4 })).toBe(last)
+  })
+
+  it("are told from the file where that was not kept, unless it could be several", () => {
+    const old = (...all: (string | Part)[]) => replacedFields(setCell(design, "List", "A2", parts(...all)), [view]).map((r) => [r.index, r.was])
+    expect(old("Place: ", place, ", on ", day)).toEqual([])
+    expect(old("Place: ", place, ", on ", phone)).toEqual([[3, "day"]])
+    expect(old("On ", day, " at ", phone)).toEqual([[3, "place"]])
+    expect(old("Place: ", place, ", on ", place)).toEqual([[3, "day"]])
+    // Only another name, one that was taken out, and an answer in its place.
+    expect(old("Place: ", place, ", on ", blankPart("date"))).toEqual([])
+    expect(old("On ", phone)).toEqual([])
+    expect(old("Place: ", fieldPart("a"), ", on ", phone)).toEqual([])
   })
 
   it("can be written cell by cell", () => {
@@ -138,6 +187,55 @@ describe("fields", () => {
     expect([hasMarks("At [place]", ["[", "]"]), hasMarks("[ ] yes", ["[", "]"]), hasMarks("] [a", ["[", "]"]), hasMarks("At %place%", ["%", "%"])]).toEqual([true, false, false, true])
     expect(freeName(design, "place")).toBe("place 2")
     expect(freeName(design, "town")).toBe("town")
+  })
+})
+
+describe("marks in the file", () => {
+  // The same texts as in report/blanks.rs, which has to agree.
+  const shown = (text: string, open = "[", close = "]") => markedIn(text, [open, close]).map((p) => (p.marked ? `|${p.text.slice(open.length, -close.length)}|` : p.text)).join("")
+
+  it("are found where the app finds its fields", () => {
+    expect(shown("आ.ब.[आर्थिक वर्ष]")).toBe("आ.ब.|आर्थिक वर्ष|")
+    expect(shown("(क) [code] [name]  (of [day])")).toBe("(क) |code| |name|  (of |day|)")
+    expect(shown("[see [two words]]")).toBe("[see |two words|]")
+    for (const text of ["", "no field", "[ ] yes", "[1]", "[open", "shut]", "[]"]) expect(shown(text)).toBe(text)
+    expect(shown("[ ] yes [place]")).toBe("[ ] yes |place|")
+    expect(shown("At {{place}} on {day}", "{{", "}}")).toBe("At |place| on {day}")
+    expect(shown("At %place% on %day%", "%", "%")).toBe("At |place| on |day|")
+    expect(shown("5 % of %place%", "%", "%")).toBe("5 % of |place|")
+    expect(shown("<place>: <18 and >60", "<", ">")).toBe("|place|: <18 and >60")
+    expect(shown("At place", "", "")).toBe("At place")
+  })
+
+  it("stand out until something is made of them, but not in headings or old entries", () => {
+    const marked: SheetView = {
+      ...view,
+      rows: [
+        { row: 1, height: 20, cells: [cell(1, "Year [year]")] },
+        { row: 2, height: 20, cells: [cell(1, "Place: [place]"), { ...cell(2, "[x]"), formula: true }] },
+        { row: 5, height: 20, cells: [cell(1, "No"), cell(3, "Land [ha]")] },
+        { row: 7, height: 20, cells: [cell(1, "[no]"), cell(2, "[name]")] },
+        { row: 8, height: 20, cells: [cell(2, "[name]")] },
+      ],
+    }
+    const sheet = { name: "List", lists: [listAt(7, 8)], added: [], cells: { A2: parts(place), A7: parts("1") } }
+    expect([...openMarks(sheet, marked, tables, ["[", "]"])]).toEqual(["A1", "B7"])
+    expect([...openMarks(sheet, marked, tables, ["{", "}"])]).toEqual([])
+    const before = { ...design, sheets: [sheet] }
+    const left = marksLeft(before, [marked], [tables])
+    expect([left.once.map((m) => m.cell), left.answers.map((m) => m.cell)]).toEqual([["A1"], ["B7"]])
+    const after = addMarked(before, left.once)
+    expect(inList(after, "A1")).toEqual([textPart("Year "), year])
+    expect([names(before), names(after)]).toEqual([["place", "day"], ["year", "place", "day"]])
+    expect(marksLeft(after, [marked], [tables]).once).toEqual([])
+  })
+
+  it("name a field as the app does, and what is set up stays", () => {
+    const own: SheetView = { ...view, rows: [{ row: 1, height: 20, cells: [cell(1, "At [ the\n place ] on [day], [day]")] }] }
+    const marked = markedCell(own, "A1", ["[", "]"])
+    expect(blanksIn(marked?.parts ?? [])).toEqual(["the place", "day"])
+    expect(markedCell(view, "A5", ["[", "]"])).toBeNull()
+    expect(addMarked(design, [{ sheet: "List", cell: "A1", parts: [place] }])).toEqual(design)
   })
 })
 

@@ -672,7 +672,7 @@ impl<'a> Context<'a> {
             }
             // Blanks of a Word file, which knows them (report/word.rs).
             Part::Sum { .. } => (Written::Nothing, Default::default()),
-            Part::Blank { name } => {
+            Part::Blank { name, .. } => {
                 let blanks = &self.source.design.blanks;
                 let written = match blanks.said(name) {
                     Some(text) => typed(&text.replace("\r\n", "\n")),
@@ -791,7 +791,7 @@ impl<'a> Context<'a> {
             .file_name
             .iter()
             // A name of a field is no name for a file.
-            .filter(|p| !matches!(p, Part::Blank { name } if self.source.design.blanks.said(name).is_none()))
+            .filter(|p| !matches!(p, Part::Blank { name, .. } if self.source.design.blanks.said(name).is_none()))
             .map(|p| {
                 let (written, digits) = self.part(p, &scope);
                 written.into_text(digits)
