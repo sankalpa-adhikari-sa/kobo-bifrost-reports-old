@@ -1,5 +1,5 @@
 #!/bin/bash
-# The text of a release. `release-notes.sh 1.0.0` gives what GitHub shows, `release-notes.sh 1.0.0 plain`
+# The text of a release. `release-notes.sh 0.1.0` gives what GitHub shows, `release-notes.sh 0.1.0 plain`
 # what installed apps show, without marks for headings.
 set -euo pipefail
 version=$1

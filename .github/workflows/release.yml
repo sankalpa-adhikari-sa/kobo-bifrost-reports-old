@@ -1,4 +1,4 @@
-# Push a tag like v1.0.0 to build the app for every system. The result is a draft release:
+# Push a tag like v0.1.0 to build the app for every system. The result is a draft release:
 # try it, then press "Publish release". From then on installed apps offer the update.
 name: release
 on:

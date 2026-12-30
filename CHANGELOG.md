@@ -1,6 +1,6 @@
 # What is new
 
-## 1.0.0
+## 0.1.0
 
 The first version. Kobo Excel Builder writes KoboToolbox submissions into the Excel and Word files your office already uses. Show it once which answer goes where. After that, one click makes a new, filled file.
 

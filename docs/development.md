@@ -41,7 +41,7 @@ Keep a safe copy of that key. Without it, apps that are already installed can ne
 For every release:
 
 1. Raise `version` in `package.json`, and write what is new in `CHANGELOG.md` under a heading with the same version. Installed apps show that text as it is, so write it without bold words, links or tables.
-2. Commit, then push a tag with the same version, such as `v1.0.0`.
+2. Commit, then push a tag with the same version, such as `v0.1.0`.
 3. GitHub tests the app, makes a draft release with that text and builds the app for Windows, macOS and Linux. Try it, then publish it. Installed apps find it from then on.
 
 The installers are not signed with a Windows or Apple certificate, so both systems show a warning the first time the app is opened.
