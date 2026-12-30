@@ -107,7 +107,7 @@ Windows and macOS do not know this app yet, so they show a warning the first tim
 - **Windows:** click **More info**, then **Run anyway**.
 - **macOS:** close the message, open **System Settings**, then **Privacy & Security**, and click **Open Anyway** next to the name of the app.
 
-Up to version 0.1.1 the app was called Kobo Excel Builder. The new one finds your reports, files and settings by itself. On Windows and macOS the old one may still be there: remove it, and on Windows leave “Delete the application data” off when it asks, because both use the same data.
+Up to version 0.1.1 the app was called Kobo Excel Builder. The new one finds your reports, files and settings by itself, and on Windows and Linux it takes the place of the old one. On macOS, an update inside the app keeps the old name in **Applications**: it is the new app, so do not remove it. Only when you see both names there, remove Kobo Excel Builder.
 
 You also need an account on a KoboToolbox server. The app asks for its address and your API token when it starts, and has a button that opens the page where you find the token.
 

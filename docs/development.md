@@ -52,6 +52,8 @@ Up to version 0.1.1 the app was called Kobo Excel Builder, and this repository `
 
 Two things keep the old name, because people would lose their reports and their token without it: `identifier` in `src-tauri/tauri.conf.json`, and `SERVICE` in `src-tauri/src/secrets.rs`.
 
+The files in `src-tauri/old-name` let the new app take the place of the old one. On Windows, the installer moves the shortcuts and removes the old app; without that, nothing would open the new one after an update. On Linux, the old command opens the new app, because the old one starts itself again that way after an update. macOS needs nothing: an update keeps the file name of the app.
+
 ### Arch Linux
 
 `pnpm tauri build --bundles pacman` writes a `PKGBUILD` and an archive to `src-tauri/target/release/bundle/pacman`. Run `makepkg -si` there to make and install the package. For a release, `.github/arch-package.sh` does this in a clean Arch Linux and also starts the app once.

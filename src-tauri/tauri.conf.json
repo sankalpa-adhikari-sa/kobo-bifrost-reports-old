@@ -31,13 +31,20 @@
     "category": "Productivity",
     "shortDescription": "Turn KoboToolbox submissions into your own Excel and Word files",
     "homepage": "https://github.com/sankalpa-adhikari-sa/kobo-bifrost-reports",
+    "windows": {
+      "nsis": {
+        "installerHooks": "old-name/windows.nsh"
+      }
+    },
     "linux": {
       "deb": {
         "conflicts": ["kobo-excel-builder"],
-        "replaces": ["kobo-excel-builder"]
+        "replaces": ["kobo-excel-builder"],
+        "files": { "/usr/bin/kobo-excel-builder": "old-name/linux.sh" }
       },
       "rpm": {
-        "obsoletes": ["kobo-excel-builder"]
+        "obsoletes": ["kobo-excel-builder"],
+        "files": { "/usr/bin/kobo-excel-builder": "old-name/linux.sh" }
       },
       "pacman": {
         "conflicts": ["kobo-excel-builder-bin"],
