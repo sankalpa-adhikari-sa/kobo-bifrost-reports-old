@@ -1,4 +1,4 @@
-# Push a tag like v0.2.0 to build the app for every system. The result is a draft release:
+# Push a tag like v1.0.0 to build the app for every system. The result is a draft release:
 # try it, then press "Publish release". From then on installed apps offer the update.
 name: release
 on:
@@ -16,12 +16,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The tag and package.json name the same version
         run: test "$GITHUB_REF_NAME" = "v$(jq -r .version package.json)"
+      - name: CHANGELOG.md says what is new in it
+        run: .github/release-notes.sh "${GITHUB_REF_NAME#v}"
 
   checks:
     uses: ./.github/workflows/checks.yml
 
-  build:
+  # First and only once, so that the builds do not each make their own.
+  draft:
     needs: [version, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      new: ${{ steps.notes.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: notes
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          .github/release-notes.sh "$version" > "$RUNNER_TEMP/notes.md"
+          { echo "new<<END_OF_NOTES"; .github/release-notes.sh "$version" plain; echo "END_OF_NOTES"; } >> "$GITHUB_OUTPUT"
+      - name: The draft, unless an earlier try made it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Kobo Excel Builder ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+  build:
+    needs: draft
     permissions:
       contents: write
     strategy:
@@ -67,7 +95,15 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: Kobo Excel Builder ${{ github.ref_name }}
           releaseDraft: true
-          generateReleaseNotes: true
+          # What installed apps show about the new version.
+          releaseBody: ${{ needs.draft.outputs.new }}
           args: --config release.conf.json ${{ matrix.target && format('--target {0}', matrix.target) }}
+      - name: The package for Arch Linux
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir arch
+          docker run --rm -v "$PWD:/app" archlinux:base-devel /app/.github/arch-package.sh /app/src-tauri/target/release/bundle/pacman /app/arch
+          gh release upload "$GITHUB_REF_NAME" arch/*.pkg.tar.zst --clobber

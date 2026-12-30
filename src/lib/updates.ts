@@ -1,5 +1,6 @@
 // New versions of the app itself. Tauri checks each download against the key the app was built with.
 import { type QueryClient, queryOptions } from "@tanstack/react-query"
+import { invoke } from "@tauri-apps/api/core"
 import { relaunch } from "@tauri-apps/plugin-process"
 import { check, type Update } from "@tauri-apps/plugin-updater"
 import { useSyncExternalStore } from "react"
@@ -14,6 +15,15 @@ export const updateQuery = queryOptions({
   // It is a handle to the Rust side, not plain data.
   structuralSharing: false,
 })
+
+/** False on Arch Linux, where pacman looks after the app. A new version is then a new package. */
+export const updatesItselfQuery = queryOptions({
+  queryKey: ["updatesItself"],
+  queryFn: () => invoke<boolean>("updates_itself"),
+  staleTime: Number.POSITIVE_INFINITY,
+})
+
+export const openDownloads = () => invoke<void>("open_downloads")
 
 /** Everything read again, for another account. Not the check for updates: it is slow and the same for all. */
 export function readAllAgain(client: QueryClient) {

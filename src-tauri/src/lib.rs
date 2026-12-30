@@ -143,6 +143,8 @@ pub fn run() {
             commands::open_file,
             commands::show_file,
             commands::forget_file,
+            commands::updates_itself,
+            commands::open_downloads,
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")

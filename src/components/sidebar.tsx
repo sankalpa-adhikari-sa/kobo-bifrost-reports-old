@@ -3,16 +3,15 @@ import * as stylex from "@stylexjs/stylex"
 import { useQuery } from "@tanstack/react-query"
 import { Link, type LinkProps, useLocation } from "@tanstack/react-router"
 import type { LucideIcon } from "lucide-react"
-import { ArrowDownToLine, ClipboardList, FileSpreadsheet, FolderClock, PanelLeft, Settings } from "lucide-react"
+import { ClipboardList, FileSpreadsheet, FolderClock, PanelLeft, Settings } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { closePeek, peekEnter, peekLeave, toggleSidebar, useSidebar } from "@/components/sidebar-state"
-import { Button } from "@/components/ui/button"
 import { IconButton } from "@/components/ui/icon-button"
-import { toast } from "@/components/ui/toast"
+import { UpdateButton } from "@/components/update-button"
 import { queries } from "@/lib/api"
 import type { Connection } from "@/lib/bindings/Connection"
-import { install, updateQuery, useInstalling } from "@/lib/updates"
+import { updateQuery } from "@/lib/updates"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { Logo } from "./logo"
@@ -121,14 +120,11 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 /** Shows only when there is a new version. */
 function UpdateCard() {
   const { data: update } = useQuery(updateQuery)
-  const installing = useInstalling()
   if (!update) return null
   return (
     <div {...stylex.props(styles.update)}>
       <p {...stylex.props(styles.updateTitle)}>Version {update.version} is available</p>
-      <Button size="sm" variant="primary" icon={ArrowDownToLine} pending={!!installing} onClick={() => install(update).catch((e) => toast.problem(e, "The update did not work"))}>
-        {installing ? (installing.value === null ? "Downloading…" : `Downloading ${installing.value}%`) : "Update now"}
-      </Button>
+      <UpdateButton update={update}>Update now</UpdateButton>
     </div>
   )
 }

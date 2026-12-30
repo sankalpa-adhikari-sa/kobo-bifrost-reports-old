@@ -15,9 +15,10 @@ import { Segmented } from "@/components/ui/controls"
 import { Confirm, Dialog } from "@/components/ui/dialog"
 import { Page, Panel, PanelRow } from "@/components/ui/page"
 import { toast } from "@/components/ui/toast"
+import { UpdateButton } from "@/components/update-button"
 import { api, problemOf, queries } from "@/lib/api"
 import { setTheme, useTheme } from "@/lib/theme"
-import { install, readAllAgain, updateQuery, useInstalling } from "@/lib/updates"
+import { readAllAgain, updateQuery } from "@/lib/updates"
 import { ConnectForm } from "@/pages/connect"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
@@ -123,7 +124,6 @@ const whyNot = (message: string) =>
 function Updates() {
   const version = useQuery({ queryKey: ["version"], queryFn: getVersion })
   const update = useQuery(updateQuery)
-  const installing = useInstalling()
   const [asked, setAsked] = useState(false)
   const look = () => {
     setAsked(true)
@@ -143,15 +143,7 @@ function Updates() {
     <>
       <PanelRow icon={ArrowDownToLine} tone={update.data ? "good" : "idle"} title={`Kobo Excel Builder ${version.data ?? ""}`} text={text}>
         {update.data ? (
-          <Button
-            variant="primary"
-            size="sm"
-            icon={ArrowDownToLine}
-            pending={!!installing}
-            onClick={() => update.data && install(update.data).catch((e) => toast.problem(e, "The update did not work"))}
-          >
-            {installing ? (installing.value === null ? "Downloading…" : `Downloading ${installing.value}%`) : "Update and restart"}
-          </Button>
+          <UpdateButton update={update.data}>Update and restart</UpdateButton>
         ) : (
           <Button size="sm" icon={RefreshCw} pending={update.isFetching} onClick={look}>
             Check for updates

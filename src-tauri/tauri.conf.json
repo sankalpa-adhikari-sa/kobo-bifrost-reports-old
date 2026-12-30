@@ -27,9 +27,16 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "app", "dmg", "appimage", "deb", "rpm"],
+    "targets": ["nsis", "app", "dmg", "appimage", "deb", "rpm", "pacman"],
     "category": "Productivity",
     "shortDescription": "Turn KoboToolbox submissions into your own Excel and Word files",
+    "homepage": "https://github.com/sankalpa-adhikari-sa/kobo_xlsx_builder",
+    "linux": {
+      "pacman": {
+        "depends": ["hicolor-icon-theme"],
+        "optdepends": ["org.freedesktop.secrets: keep the KoboToolbox token in the password store", "xdg-utils: open files and folders"]
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

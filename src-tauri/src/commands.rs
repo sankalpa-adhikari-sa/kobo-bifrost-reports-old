@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
+use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -352,4 +353,16 @@ pub fn show_file(app: AppHandle, core: App, id: i64) -> Result<()> {
 #[tauri::command]
 pub fn forget_file(core: App, id: i64) -> Result<()> {
     core.forget_file(id)
+}
+
+/// Not when pacman installed the app, on Arch Linux: only pacman may replace its files.
+#[tauri::command]
+pub fn updates_itself() -> bool {
+    bundle_type() != Some(BundleType::Pacman)
+}
+
+#[tauri::command]
+pub fn open_downloads(app: AppHandle) -> Result<()> {
+    let project = app.config().bundle.homepage.as_deref().unwrap_or_default();
+    app.opener().open_url(format!("{project}/releases/latest"), None::<&str>).map_err(Error::other)
 }
