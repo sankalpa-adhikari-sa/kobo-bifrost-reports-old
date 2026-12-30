@@ -2,16 +2,19 @@ import { Collapsible } from "@base-ui/react/collapsible"
 import * as stylex from "@stylexjs/stylex"
 import { useQuery } from "@tanstack/react-query"
 import { Link, type LinkProps, useLocation } from "@tanstack/react-router"
+import type { Update } from "@tauri-apps/plugin-updater"
 import type { LucideIcon } from "lucide-react"
-import { ClipboardList, FileSpreadsheet, FolderClock, PanelLeft, Settings } from "lucide-react"
+import { ArrowDownToLine, ClipboardList, FileSpreadsheet, FolderClock, PanelLeft, Settings } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { closePeek, peekEnter, peekLeave, toggleSidebar, useSidebar } from "@/components/sidebar-state"
+import { Button } from "@/components/ui/button"
+import { ProgressBar, Tile } from "@/components/ui/feedback"
 import { IconButton } from "@/components/ui/icon-button"
-import { UpdateButton } from "@/components/update-button"
+import { useUpdating } from "@/components/update-button"
 import { queries } from "@/lib/api"
 import type { Connection } from "@/lib/bindings/Connection"
-import { updateQuery } from "@/lib/updates"
+import { updateQuery, useRemindLater } from "@/lib/updates"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { Logo } from "./logo"
@@ -31,6 +34,7 @@ export function Sidebar({ connection }: { connection: Connection }) {
   const { pinned, peek, floating, width, resizing } = useSidebar()
   const path = useLocation({ select: (l) => l.pathname })
   const reports = useQuery(queries.reports)
+  const { data: update } = useQuery(updateQuery)
   const latest = [...(reports.data ?? [])].sort((a, b) => (b.lastFileAt ?? b.createdAt).localeCompare(a.lastFileAt ?? a.createdAt)).slice(0, AT_HAND)
   const open = latest.find((r) => path === `/reports/${r.id}` || path.startsWith(`/reports/${r.id}/`))
   const page = (p: (typeof pages)[keyof typeof pages]) => (
@@ -70,7 +74,7 @@ export function Sidebar({ connection }: { connection: Connection }) {
           )}
         </nav>
         <div {...stylex.props(styles.bottom)}>
-          <UpdateCard />
+          {update && <UpdateCard update={update} />}
           {page(pages.settings)}
         </div>
       </aside>
@@ -117,18 +121,42 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-/** Shows only when there is a new version. */
-function UpdateCard() {
-  const { data: update } = useQuery(updateQuery)
-  if (!update) return null
+/** Shows only when there is a new version, and not for a day after "Remind me later". */
+function UpdateCard({ update }: { update: Update }) {
+  const { installing, itself, start } = useUpdating(update)
+  const { width } = useSidebar()
+  const [later, remindLater] = useRemindLater(update.version)
+  if (later && !installing) return null
+  const loading = installing && (installing.value === null ? "Downloading…" : `Downloading ${installing.value}%`)
   return (
-    <div {...stylex.props(styles.update)}>
-      <p {...stylex.props(styles.updateTitle)}>Version {update.version} is available</p>
-      <UpdateButton update={update}>Update now</UpdateButton>
-    </div>
+    <section aria-label="New version" {...stylex.props(styles.update)}>
+      <div {...stylex.props(styles.updateTop)}>
+        <Tile icon={ArrowDownToLine} tone="good" />
+        <div {...stylex.props(styles.updateText)}>
+          <p {...stylex.props(styles.updateTitle, styles.cut)}>New version</p>
+          <p {...stylex.props(styles.updateAbout, styles.cut)}>{loading || update.version}</p>
+        </div>
+      </div>
+      <div {...stylex.props(styles.updateEnd)}>
+        {loading ? (
+          <ProgressBar label={loading} value={installing.value} bare />
+        ) : (
+          <>
+            <Button size="sm" variant="ghost" style={[styles.updateButton, styles.updateLater]} onClick={remindLater}>
+              {width < ROOM_FOR_LATER ? "Later" : "Remind me later"}
+            </Button>
+            <Button size="sm" variant="primary" style={styles.updateButton} title={itself ? "Installs it and starts the app again" : "Opens the download page"} onClick={start}>
+              {itself ? "Update" : "Download"}
+            </Button>
+          </>
+        )}
+      </div>
+    </section>
   )
 }
 
+/** A narrower sidebar has no room for the whole "Remind me later". */
+const ROOM_FOR_LATER = 224
 /** Just under the page's bar, so that its button stays in reach. */
 const FLOATS_AT = 53
 const EASE = "cubic-bezier(0.2, 0, 0, 1)"
@@ -210,6 +238,14 @@ const styles = stylex.create({
   caret: { width: 8, height: 8, flexShrink: 0, transitionProperty: "transform", transitionDuration: "150ms", transform: { default: "rotate(-90deg)", [stylex.when.ancestor(":is([data-panel-open])")]: "none" } },
   panel: { height: { default: "var(--collapsible-panel-height)", [moving]: 0 }, overflow: "hidden", transitionProperty: "height", transitionDuration: "150ms", transitionTimingFunction: "ease-out" },
   bottom: { display: "flex", flexDirection: "column", flexShrink: 0, gap: space[2], paddingInline: space[3], paddingBottom: space[3] },
-  update: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space[2], padding: space[3], borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.background },
+  update: { display: "flex", flexDirection: "column", gap: space[2], padding: space[2.5], borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.card },
+  updateTop: { display: "flex", alignItems: "center", gap: space[2.5] },
+  updateText: { flexGrow: 1, minWidth: 0, lineHeight: 1.35 },
   updateTitle: { fontSize: font.ui, fontWeight: 500 },
+  updateAbout: { fontSize: font.xxs, color: colors.mutedForeground, fontVariantNumeric: "tabular-nums" },
+  // As tall with the bar as with the buttons, so that nothing jumps.
+  updateEnd: { display: "flex", alignItems: "center", justifyContent: "space-between", height: 24 },
+  updateButton: { height: 24, fontSize: font.xxs },
+  // Its text starts under the tile.
+  updateLater: { marginInlineStart: -6, paddingInline: space[2], color: { default: colors.mutedForeground, ":hover": colors.foreground } },
 })

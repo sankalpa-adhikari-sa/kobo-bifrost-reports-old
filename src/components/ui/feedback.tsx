@@ -54,10 +54,11 @@ export function Empty({ icon: Icon, title, children, action, small }: { icon: Lu
   )
 }
 
-export function ProgressBar({ label, value }: { label: string; value: number | null }) {
+/** `bare` leaves out the text, where it is already said beside the bar. */
+export function ProgressBar({ label, value, bare }: { label: string; value: number | null; bare?: boolean }) {
   return (
-    <ProgressPrimitive.Root value={value} {...stylex.props(styles.progress)}>
-      <ProgressPrimitive.Label {...stylex.props(styles.progressLabel)}>{label}</ProgressPrimitive.Label>
+    <ProgressPrimitive.Root value={value} aria-label={bare ? label : undefined} {...stylex.props(styles.progress, bare && styles.progressBare)}>
+      {!bare && <ProgressPrimitive.Label {...stylex.props(styles.progressLabel)}>{label}</ProgressPrimitive.Label>}
       <ProgressPrimitive.Track {...stylex.props(styles.track)}>
         <ProgressPrimitive.Indicator key={value === null ? "moving" : "known"} {...stylex.props(styles.bar, value === null && styles.barMoving)} />
       </ProgressPrimitive.Track>
@@ -128,6 +129,7 @@ const styles = stylex.create({
   emptyTitle: { fontSize: font.base, fontWeight: 600 },
   emptyText: { maxWidth: 420, fontSize: font.sm, lineHeight: 1.6, color: colors.mutedForeground },
   progress: { display: "flex", flexDirection: "column", gap: space[2] },
+  progressBare: { flexGrow: 1 },
   progressLabel: { fontSize: font.ui, color: colors.mutedForeground, fontVariantNumeric: "tabular-nums" },
   track: { height: 6, overflow: "hidden", borderRadius: radius.full, backgroundColor: colors.muted },
   bar: { height: "100%", borderRadius: radius.full, backgroundColor: colors.primary, transitionProperty: "width", transitionDuration: "100ms", transitionTimingFunction: "linear" },

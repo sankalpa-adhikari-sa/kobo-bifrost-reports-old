@@ -3,7 +3,7 @@ import { type QueryClient, queryOptions } from "@tanstack/react-query"
 import { invoke } from "@tauri-apps/api/core"
 import { relaunch } from "@tauri-apps/plugin-process"
 import { check, type Update } from "@tauri-apps/plugin-updater"
-import { useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 
 const HOURS = 3_600_000
 
@@ -49,6 +49,31 @@ export function useInstalling(): Installing {
     },
     () => installing,
   )
+}
+
+const LATER = "update.later"
+
+/** When to speak of this version again. A newer one does not wait. */
+function laterUntil(version: string) {
+  const [saved, until] = (localStorage.getItem(LATER) ?? "").split(" ")
+  return saved === version ? Number(until) || 0 : 0
+}
+
+/** Whether the reminder is put off, and how to put it off for a day. Settings offers the version all the same. */
+export function useRemindLater(version: string): [boolean, () => void] {
+  const [, again] = useState(0)
+  const until = laterUntil(version)
+  const later = until > Date.now()
+  useEffect(() => {
+    if (!later) return
+    const timer = setTimeout(() => again((n) => n + 1), until - Date.now() + 1000)
+    return () => clearTimeout(timer)
+  }, [later, until])
+  const remindLater = () => {
+    localStorage.setItem(LATER, `${version} ${Date.now() + 24 * HOURS}`)
+    again((n) => n + 1)
+  }
+  return [later, remindLater]
 }
 
 /** Downloads the update, then starts the app again as the new version. */
