@@ -152,6 +152,11 @@ pub fn get_report(core: App, id: i64) -> Result<Report> {
     core.report(id)
 }
 
+#[tauri::command(async)]
+pub fn get_sheets(core: App, id: i64, design: Design) -> Result<Sheets> {
+    core.sheets(id, &design)
+}
+
 #[tauri::command]
 pub fn save_design(core: App, id: i64, design: Design) -> Result<()> {
     core.save_design(id, &design)

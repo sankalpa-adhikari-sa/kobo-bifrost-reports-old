@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use kobo_excel_builder_lib::core::{Core, Person, Run, Stage, TemplateSource};
 use kobo_excel_builder_lib::db::Db;
 use kobo_excel_builder_lib::error::Error;
-use kobo_excel_builder_lib::report::model::{CellContent, Format, Link, Part, Split};
+use kobo_excel_builder_lib::report::model::{AddedColumn, CellContent, Format, Link, Part, Split};
 use kobo_excel_builder_lib::schedule::{Every, Schedule};
 use kobo_excel_builder_lib::secrets::Secrets;
 use serde_json::{Value, json};
@@ -294,6 +294,39 @@ async fn answers_of_another_form() {
     let copy = app.duplicate_report(id).unwrap();
     let preview = app.preview(copy, app.report(copy).unwrap().design, |_| {}).await.unwrap();
     assert_eq!(preview.sheets[0].text(9, 3), "300");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_added_column_is_part_of_the_setup() {
+    let (_server, address) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    app.connect(&address, TOKEN).await.unwrap();
+    let id = app.create_report("x", "aForm1", &template(), |_| {}).await.unwrap();
+    let before = app.report(id).unwrap();
+    let mut design = before.design.clone();
+    design.sheets[0].added = vec![AddedColumn { col: 10, like_next: false }];
+    let heading = CellContent { parts: vec![Part::Text { text: "थप".into() }] };
+    design.sheets[0].cells.extend([("J5".into(), heading), ("J7".into(), field("budget", Format::default()))]);
+
+    // It is drawn before it is saved, with the title over it too.
+    let drawn = app.sheets(id, &design).unwrap();
+    assert_eq!((drawn.sheets[0].columns.len(), drawn.sheets[0].text(5, 10)), (10, "थप"));
+    assert_eq!((drawn.sheets[0].cell(1, 1).unwrap().span, drawn.layouts[0]), (Some((10, 1)), before.layouts[0]));
+    assert_eq!(app.report(id).unwrap().sheets[0].columns.len(), 9);
+
+    app.save_design(id, &design).unwrap();
+    assert_eq!(app.report(id).unwrap().sheets[0].columns.len(), 10);
+    // A guess for the whole sheet keeps it. A copy and a shared report have it as well.
+    assert_eq!(app.suggest(id, &design.sheets[0].name).unwrap().added, design.sheets[0].added);
+    let shared = dir.path().join("x.koboreport");
+    app.share_report(id, &shared).unwrap();
+    let forms = HashMap::from([("aForm1".to_owned(), "aForm1".to_owned())]);
+    let other = app.add_shared(&shared, "y", &forms, |_| {}).await.unwrap();
+    for report in [app.duplicate_report(id).unwrap(), other] {
+        let preview = app.preview(report, app.report(report).unwrap().design, |_| {}).await.unwrap();
+        assert_eq!((preview.sheets[0].text(5, 10), preview.sheets[0].text(9, 10)), ("थप", "300"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

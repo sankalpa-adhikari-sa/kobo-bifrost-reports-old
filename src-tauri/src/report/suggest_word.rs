@@ -42,6 +42,10 @@ const PEOPLE: &[&str] = &[
     "household",
     "patient",
     "student",
+    "client",
+    "customer",
+    "learner",
+    "volunteer",
 ];
 /// What forms call the name of the one they are about, the likeliest first.
 const NAMES: &[&str] = &[
@@ -422,7 +426,15 @@ impl<'a> Finder<'a> {
 
     fn person(&self) -> Option<&'a Field> {
         let text = |f: &Field| matches!(f.kind, FieldKind::Text | FieldKind::Calculated | FieldKind::SelectOne);
-        self.named(&NAMES[..2]).or_else(|| self.best("आवेदकको नाम", text)).or_else(|| self.named(NAMES))
+        // `Name of the client`, whatever the question is called inside the form.
+        let labelled = || {
+            let says = |l: &str| any(l, &["नाम", "name"]) && any(l, PEOPLE) && !any(l, OFFICE);
+            self.fields().find(|f| text(f) && f.labels.iter().flatten().any(|l| says(l)))
+        };
+        self.named(&NAMES[..2])
+            .or_else(|| self.best("आवेदकको नाम", text))
+            .or_else(|| self.named(NAMES))
+            .or_else(labelled)
     }
 
     fn firm(&self) -> Option<&'a Field> {
@@ -461,7 +473,35 @@ impl<'a> Finder<'a> {
         if blanks.iter().any(|b| any(&title(b), HOW_MANY)) && blanks.iter().any(|b| is_item(&title(b))) {
             return self.items().map(value);
         }
-        None
+        if part.rows {
+            // Unless the form asks for them, one after another.
+            let asked = |b: &&Blank| self.repeats().find(|(_, f)| b.name.contains(' ') && says_the_same(&b.name, f));
+            let repeat = blanks.iter().find_map(asked)?.0.to_owned();
+            return Some(PartDesign { each: Each::Entry { repeat }, ..Default::default() });
+        }
+        let heading = blanks.iter().find(|b| !b.long && !b.picture && !names_person(b))?;
+        self.topic(&heading.name).map(value)
+    }
+
+    /// The questions asked once for each entry, with the group they are in.
+    fn repeats(&self) -> impl Iterator<Item = (&'a str, &'a Field)> {
+        self.schema.fields.iter().filter_map(|f| Some((f.repeat.as_deref()?, f)))
+    }
+
+    /// A question asked in the very words of the blank. What the app else leaves to people, it can answer.
+    fn asked(&self, name: &str) -> Option<&'a Field> {
+        self.fields().find(|f| f.kind != FieldKind::Photo && says_the_same(name, f))
+    }
+
+    /// What a heading such as `Name of project 1` is about: a project, a district, a clinic.
+    fn topic(&self, name: &str) -> Option<&'a Field> {
+        let lower = name.to_lowercase();
+        let words = lower.split(|c: char| c.is_whitespace() || c.is_numeric()).filter(|w| !w.is_empty());
+        let bare: Vec<&str> = words.filter(|w| !["name", "of", "the", "नाम", "को"].contains(w)).collect();
+        let bare = bare.join(" ");
+        let bare = bare.strip_suffix("को").unwrap_or(&bare);
+        self.best(bare, |f| matches!(f.kind, FieldKind::SelectOne | FieldKind::Text | FieldKind::Calculated))
+            .filter(|_| !bare.is_empty())
     }
 
     /// What the template says to work out, and an amount once more in words.
@@ -481,9 +521,6 @@ impl<'a> Finder<'a> {
             let photo = self.photo().filter(|_| one)?;
             return Some(single(&photo.key, Format { photo: true, ..Default::default() }));
         }
-        if blank.long {
-            return None;
-        }
         let name = blank.name.as_str();
         let title = format!("{name} {}", blank.column);
         let digits = self.writing.digits;
@@ -500,6 +537,21 @@ impl<'a> Finder<'a> {
         };
         let style = self.writing.date;
 
+        if blank.long {
+            return self.asked(name).map(|f| single(&f.key, usual()));
+        }
+        if let Some(Each::Entry { repeat }) = each
+            && let Some((_, field)) = self.repeats().find(|(r, f)| r == repeat && says_the_same(name, f))
+        {
+            return Some(single(&field.key, Format { date: style, ..plain }));
+        }
+        if let Some(Each::Value { key }) = each
+            && !is_program(&title)
+            && self.topic(name).is_some_and(|f| f.key == *key)
+        {
+            // Its own name is one answer, not a list.
+            return Some(single(key, plain));
+        }
         if is_serial(name) || has_word(name, "क्र.सं") {
             return if one { auto(Auto::RowNumber) } else { each.and_then(|_| auto(Auto::InRows)) };
         }
@@ -507,7 +559,7 @@ impl<'a> Finder<'a> {
             return auto(Auto::Count);
         }
         if any(&title, OFFICE) {
-            return None;
+            return self.asked(name).map(|f| single(&f.key, usual()));
         }
         if any(name, TODAY) {
             return Some(CellContent {
@@ -567,6 +619,11 @@ impl<'a> Finder<'a> {
             };
             return Some(single(&items.key, format));
         }
+        if any(name, &["नाम", "name"])
+            && let Some(field) = self.topic(name)
+        {
+            return Some(single(&field.key, usual()));
+        }
         if let Some(both) = self.joined(name, &usual()) {
             return Some(both);
         }
@@ -611,6 +668,13 @@ impl<'a> Finder<'a> {
 
 fn is_program(title: &str) -> bool {
     any(title, &["कार्यक्रम", "programme", "program"]) && any(title, &["नाम", "कोड", "name", "code"])
+}
+
+/// The label of a question is the name of the blank, but for "write" and small differences in spelling.
+fn says_the_same(name: &str, field: &Field) -> bool {
+    let bare = |text: &str| simplified(&text.replace("लेख्नुहोस्", " ").replace("Write ", " "));
+    let name = bare(name);
+    field.labels.iter().flatten().any(|label| alike(&name, &bare(label)) >= 0.93)
 }
 
 fn is_plain_name(name: &str) -> bool {

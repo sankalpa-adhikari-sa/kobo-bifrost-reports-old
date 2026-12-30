@@ -86,7 +86,7 @@ export function zoneOf(list: ListDesign | null | undefined, row: number): Zone {
 }
 
 export const sheetIn = (design: Design, name: string): SheetDesign =>
-  design.sheets.find((s) => s.name === name) ?? { name, list: null, cells: {} }
+  design.sheets.find((s) => s.name === name) ?? { name, list: null, cells: {}, added: [] }
 
 export function changeSheet(design: Design, name: string, change: (sheet: SheetDesign) => SheetDesign): Design {
   const next = change(sheetIn(design, name))
@@ -115,6 +115,7 @@ export const listAt = (row: number, lastRow = row): ListDesign => ({
   sort: [],
   newestPer: null,
   growRows: true,
+  skipUnasked: false,
 })
 
 /** The cell shown at a place: the first cell of a merged area for any cell inside it. */
@@ -176,6 +177,65 @@ export function moveCell(design: Design, view: SheetView, layout: Layout | null 
   const cells = { ...others, [cell]: content, ...(replaced ? { [from]: replaced } : {}) }
   return { design: changeSheet(design, view.name, (s) => ({ ...s, list, cells })), cell }
 }
+
+// ---- Columns that are not in the file. The rules match `add` on the Rust side (src-tauri/src/report/columns.rs). ----
+
+/** The first and last column of what a cell of the list shows: more than one when they are merged. */
+export function columnAt(view: SheetView, list: ListDesign | null, col: number): [number, number] {
+  if (!list) return [col, col]
+  const at = anchorOf(view, list.row, col)
+  return [at.col, at.col + (cellAt(view, at.row, at.col)?.span?.[0] ?? 1) - 1]
+}
+
+/** Where a column added beside another one has its heading. Null when a wide heading takes it in. */
+export function headingRow(view: SheetView, layout: Layout | null | undefined, [first, last]: [number, number]): number | null {
+  if (!layout) return null
+  const at = anchorOf(view, layout.header[1], first)
+  const wide = cellAt(view, at.row, at.col)?.span?.[0] ?? 1
+  return at.col < first || at.col + wide - 1 > last ? null : at.row
+}
+
+/**
+ * Puts a new column beside another one of the list. Everything that is set up after it moves one
+ * to the right, except what a title shows that begins there and gets wider.
+ */
+export function addColumn(design: Design, view: SheetView, layout: Layout | null | undefined, beside: number, side: "before" | "after", heading: string) {
+  // Its own rows say which cells are merged, so the list is made when there was none yet.
+  const list = sheetIn(design, view.name).list ?? (layout ? listAt(layout.row, layout.lastRow) : null)
+  const [first, last] = columnAt(view, list, beside)
+  const col = side === "after" ? last + 1 : first
+  const row = headingRow(view, layout, [first, last])
+  const next = changeSheet(design, view.name, (s) => {
+    const cells: SheetDesign["cells"] = {}
+    for (const [cell, content] of Object.entries(s.cells)) {
+      const at = parseCell(cell)
+      const title = side === "before" && at.col === first && first + (cellAt(view, at.row, at.col)?.span?.[0] ?? 1) - 1 > last
+      cells[at.col >= col && !title ? cellName(at.row, at.col + 1) : cell] = content
+    }
+    if (row && heading.trim()) cells[cellName(row, col)] = { parts: [textPart(heading.trim())] }
+    const added = [...s.added.map((a) => (a.col >= col ? { ...a, col: a.col + 1 } : a)), { col, likeNext: side === "before" }]
+    return { ...s, list, cells, added: added.toSorted((a, b) => a.col - b.col) }
+  })
+  return { design: next, cell: cellName(list?.row ?? row ?? 1, col) }
+}
+
+/** Takes an added column out again, with what was set up in it. */
+export function removeColumn(design: Design, view: SheetView, col: number): Design {
+  return changeSheet(design, view.name, (s) => {
+    const cells: SheetDesign["cells"] = {}
+    for (const [cell, content] of Object.entries(s.cells)) {
+      const at = parseCell(cell)
+      // A title that begins here goes on over the next column.
+      const title = (cellAt(view, at.row, at.col)?.span?.[0] ?? 1) > 1
+      if (at.col === col && !title) continue
+      cells[at.col > col ? cellName(at.row, at.col - 1) : cell] = content
+    }
+    return { ...s, cells, added: s.added.filter((a) => a.col !== col).map((a) => (a.col > col ? { ...a, col: a.col - 1 } : a)) }
+  })
+}
+
+/** The same for designs whose sheets have the same columns. */
+export const columnsKey = (design: Design): string => JSON.stringify(design.sheets.filter((s) => s.added.length > 0).map((s) => [s.name, s.added]))
 
 /** Gives the list other rows. What was in its row moves along. */
 export function setListRows(design: Design, sheet: string, row: number, lastRow: number): Design {

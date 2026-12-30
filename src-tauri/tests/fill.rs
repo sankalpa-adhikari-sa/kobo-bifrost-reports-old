@@ -71,14 +71,22 @@ fn run(design: &Design, rows: &[Value]) -> (Vec<Built>, Outcome) {
 }
 
 fn run_with(design: &Design, rows: &[Value], photos: &dyn Fn(&Photo) -> Option<Vec<u8>>) -> (Vec<Built>, Outcome) {
-    let schema = schema();
+    run_form(&schema(), design, rows, photos)
+}
+
+fn run_form(
+    schema: &FormSchema,
+    design: &Design,
+    rows: &[Value],
+    photos: &dyn Fn(&Photo) -> Option<Vec<u8>>,
+) -> (Vec<Built>, Outcome) {
     let mut files = Vec::new();
     let outcome = build(
         &Source {
             template: TEMPLATE,
             report_name: "Office",
             design,
-            schema: &schema,
+            schema,
             submissions: rows,
             linked: &[],
             today: "2026-12-29".parse().unwrap(),
@@ -232,12 +240,12 @@ fn one_file_per_person_and_a_real_date() {
         file_name: vec![field("who/name", Format::default())],
         sheets: vec![SheetDesign {
             name: "Card".into(),
-            list: None,
             cells: [
                 ("B1".to_owned(), cell(vec![field("who/name", Format::default())])),
                 ("B2".to_owned(), cell(vec![field("visit", Format::default())])),
             ]
             .into(),
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -261,6 +269,7 @@ fn an_excel_table_grows_with_its_rows() {
                 ("C2".to_owned(), cell(vec![field("marks", Format::default())])),
             ]
             .into(),
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -409,7 +418,7 @@ fn puts_photos_in_their_cells() {
     let card = SheetDesign {
         name: "Card".into(),
         cells: [("B2".to_owned(), cell(vec![field("photo", photo_format())]))].into(),
-        list: None,
+        ..Default::default()
     };
     design.sheets.push(card);
     let (files, outcome) = run_with(&design, &rows, &picture);
@@ -513,4 +522,261 @@ fn points_out_what_is_odd() {
     // Two that are the same in everything, however few there are.
     let two = [submission(1, "राम", "water", 1, 1), submission(1, "राम", "water", 1, 1)];
     assert_eq!(found(&proposed(), &two).iter().map(|f| f.kind).collect::<Vec<_>>(), [FindingKind::Duplicate]);
+}
+
+/// Leaves out what nobody was asked, in a form that asks these questions only of some.
+fn run_asked(design: &Design, conditional: &[&str], rows: &[Value]) -> Vec<Built> {
+    let mut schema = schema();
+    for field in schema.fields.iter_mut().filter(|f| conditional.contains(&f.key.as_str())) {
+        field.conditional = true;
+    }
+    let mut design = design.clone();
+    design.sheets.iter_mut().filter_map(|s| s.list.as_mut()).for_each(|l| l.skip_unasked = true);
+    run_form(&schema, &design, rows, &|_| None).0
+}
+
+fn without(keys: &[&str], mut rows: Vec<Value>) -> Vec<Value> {
+    for row in &mut rows {
+        row.as_object_mut().unwrap().retain(|k, _| !keys.contains(&k.as_str()));
+    }
+    rows
+}
+
+fn widths(sheet: &SheetView) -> Vec<f64> {
+    sheet.columns.iter().map(|w| ((w - 5.0) / 7.0).round()).collect()
+}
+
+#[test]
+fn a_column_nobody_was_asked_for_is_left_out() {
+    let rows = without(&["who/address", "remarks"], submissions());
+    let files = run_asked(&proposed(), &["who/address", "remarks"], &rows);
+    let views = sheets(&files[0].bytes);
+    let s = &views[0];
+    let heads: Vec<&str> = (1..=8).map(|c| s.text(5, c)).collect();
+    assert_eq!(heads, ["क्र.सं.", "आवेदकको नाम", "मोबाईल नं.", "बजेट", "नागरिकता प्रतिलिपि", "अङ्क", "प्रतिशत", ""]);
+    assert_eq!(widths(s), [6.0, 20.0, 13.0, 11.0, 12.0, 8.0, 9.0]);
+    assert_eq!((s.text(7, 2), s.text(7, 3), s.text(7, 5)), ("राम", "9848024601", "✓"));
+    // What was merged over the columns is merged over the ones that are left.
+    let span = |r, c| s.cell(r, c).unwrap().span;
+    assert_eq!(
+        (span(1, 1), span(6, 1), span(14, 1), span(14, 6)),
+        (Some((7, 1)), Some((7, 1)), Some((2, 1)), Some((2, 1)))
+    );
+    assert_eq!((s.text(12, 3), s.text(12, 4), s.text(12, 6), s.text(14, 6)), ("जम्मा", "15000", "60", "सदर गर्ने"));
+    assert_eq!((s.text(7, 7), s.text(10, 7)), ("40.0", "100.0"), "formulas point at the same marks");
+    assert_eq!((views[1].text(1, 2), views[1].text(2, 2)), ("15000", "5"), "other sheets follow");
+
+    let sheet = part_text(&files[0].bytes, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"<autoFilter ref="A5:G11""#) && sheet.contains(r#"sqref="F7:F11""#), "{sheet}");
+    assert!(sheet.contains("$F7&lt;50") && !sheet.contains("dataValidation"), "its list of remarks went with it");
+    assert!(part_text(&files[0].bytes, "xl/workbook.xml").contains("$A$1:$G$16"), "print area");
+    assert!(part_text(&files[0].bytes, "xl/charts/chart1.xml").contains("$D$7:$D$11"));
+    let drawing = part_text(&files[0].bytes, "xl/drawings/drawing1.xml");
+    assert!(drawing.contains("<xdr:col>2</xdr:col>") || drawing.contains("<col>2</col>"), "{drawing}");
+}
+
+#[test]
+fn a_column_stays_when_it_is_needed() {
+    let all = ["who/address", "remarks"];
+    let columns = |rows: &[Value], asked: &[&str], design: &Design| {
+        let files = run_asked(design, asked, rows);
+        let view = sheets(&files[0].bytes).swap_remove(0);
+        (view.columns.len(), widths(&view), files)
+    };
+    let nobody = without(&all, submissions());
+    // One answer is enough.
+    let mut one = nobody.clone();
+    one[3]["who/address"] = json!("ठाउँ");
+    assert_eq!(columns(&one, &all, &proposed()).0, 8);
+    // Everybody was asked, and nobody answered: the column is there to be filled in by hand.
+    assert_eq!(columns(&nobody, &["remarks"], &proposed()).0, 8);
+    // Something is written where there is no answer.
+    let mut design = proposed();
+    design.sheets[0]
+        .cells
+        .insert("C7".into(), cell(vec![field("who/address", Format { empty: "✗".into(), ..Default::default() })]));
+    assert_eq!(columns(&nobody, &all, &design).0, 8);
+    // Nobody asked for it: everything is as before.
+    let (files, _) = run(&proposed(), &nobody);
+    assert_eq!(sheets(&files[0].bytes)[0].columns.len(), 9);
+
+    // "जम्मा" and "पूर्णाङ्क" stand in these columns under the list.
+    let more = ["who/phone", "citizenship", "budget"];
+    let rows = without(&more, submissions());
+    let (count, wide, files) = columns(&rows, &more, &proposed());
+    // Other sheets use the total of the budget, so that column is only hidden.
+    assert_eq!((count, wide), (9, vec![6.0, 20.0, 22.0, 13.0, 0.0, 12.0, 8.0, 9.0, 18.0]));
+    let sheet = part_text(&files[0].bytes, "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet.matches("hidden=\"1\"").count(), 1, "{sheet}");
+    let all_text: String = files.iter().map(|f| part_text(&f.bytes, "xl/worksheets/sheet1.xml")).collect();
+    assert!(!all_text.contains("#REF!"));
+}
+
+#[test]
+fn every_file_has_its_own_columns() {
+    let mut design = proposed();
+    design.split = Split::PerValue { key: "who/program".into() };
+    let mut rows = submissions();
+    for row in rows.iter_mut().filter(|r| r["who/program"] == "seed") {
+        row.as_object_mut().unwrap().remove("remarks");
+    }
+    let files = run_asked(&design, &["remarks"], &rows);
+    let count: Vec<usize> = files.iter().map(|f| sheets(&f.bytes)[0].columns.len()).collect();
+    assert_eq!((files.len(), count), (2, vec![9, 8]));
+}
+
+/// As the page does it: what is set up after the new column moves one to the right.
+fn add_column(design: &mut Design, sheet: usize, new: AddedColumn, cells: &[(u32, CellContent)]) {
+    use kobo_excel_builder_lib::xlsx::refs::{CellRef, cell_name};
+    let sheet = &mut design.sheets[sheet];
+    let moved = |col: u32| if col >= new.col { col + 1 } else { col };
+    sheet.cells = std::mem::take(&mut sheet.cells)
+        .into_iter()
+        .map(|(at, content)| (CellRef::parse(&at).unwrap(), content))
+        .map(|(at, content)| (cell_name(at.row, moved(at.col)), content))
+        .collect();
+    sheet.cells.extend(cells.iter().map(|(row, content)| (cell_name(*row, new.col), content.clone())));
+    sheet.added.iter_mut().for_each(|a| a.col = moved(a.col));
+    sheet.added.push(new);
+}
+
+fn words(text: &str) -> CellContent {
+    cell(vec![Part::Text { text: text.into() }])
+}
+
+#[test]
+fn an_added_column_looks_like_the_one_beside_it() {
+    let mut design = proposed();
+    let visit = Format { date: DateStyle::Iso, ..Default::default() };
+    let answer = cell(vec![field("visit", visit)]);
+    // After the last one, then in the middle, in front of the budget.
+    add_column(&mut design, 0, AddedColumn { col: 10, like_next: false }, &[(5, words("भ्रमण")), (7, answer)]);
+    let program = cell(vec![field("who/program", Format::default())]);
+    add_column(&mut design, 0, AddedColumn { col: 5, like_next: true }, &[(5, words("कार्यक्रम")), (7, program)]);
+    let (files, _) = run(&design, &submissions());
+    let views = sheets(&files[0].bytes);
+    let s = &views[0];
+    assert_eq!(widths(s), [6.0, 20.0, 22.0, 13.0, 11.0, 11.0, 12.0, 8.0, 9.0, 18.0, 18.0]);
+    assert_eq!((s.text(5, 5), s.text(7, 5), s.text(8, 5)), ("कार्यक्रम", "सिंचाई", "बीउ"));
+    assert_eq!((s.text(5, 11), s.text(8, 11)), ("भ्रमण", "2026-12-22"));
+    assert_eq!((s.text(5, 6), s.text(7, 6), s.text(12, 6)), ("बजेट", "1000", "15000"));
+    let look = |r: u32, c: u32| s.styles[s.cell(r, c).unwrap().style as usize].clone();
+    for (new, beside) in [(5, 6), (11, 10)] {
+        for row in [5, 7, 11] {
+            let (a, b) = (look(row, new), look(row, beside));
+            assert_eq!((a.bold, a.size, &a.fill, a.borders, a.wrap), (b.bold, b.size, &b.fill, b.borders, b.wrap));
+            assert!(a.borders == [true; 4], "row {row}");
+        }
+    }
+    // Titles go over all of it; a signature in the middle only gets wider where it was.
+    let span = |r, c| s.cell(r, c).unwrap().span;
+    assert_eq!((span(1, 1), span(6, 1), span(14, 1)), (Some((11, 1)), Some((11, 1)), Some((3, 1))));
+    assert_eq!((s.text(14, 8), span(14, 8)), ("सदर गर्ने", Some((4, 1))));
+    assert_eq!((s.text(7, 9), views[1].text(1, 2)), ("40.0", "15000"));
+    let sheet = part_text(&files[0].bytes, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"<autoFilter ref="A5:K11""#) && sheet.contains(r#"sqref="J7:J11""#), "{sheet}");
+    assert!(part_text(&files[0].bytes, "xl/workbook.xml").contains("$A$1:$K$16"), "print area");
+}
+
+#[test]
+fn an_added_column_takes_no_dates_or_greek_letters_along() {
+    let mut design = proposed();
+    // Beside the percentages, and beside ticks in the Symbol font.
+    let marks = cell(vec![field("marks", Format::default())]);
+    add_column(&mut design, 0, AddedColumn { col: 9, like_next: false }, &[(7, marks)]);
+    let name = cell(vec![field("remarks", Format::default())]);
+    add_column(&mut design, 0, AddedColumn { col: 7, like_next: false }, &[(7, name)]);
+    let tick = design.sheets[0].cells["F7"].clone();
+    add_column(&mut design, 0, AddedColumn { col: 7, like_next: false }, &[(7, tick)]);
+    let mut rows = submissions();
+    rows[0]["remarks"] = json!("Needs a pump");
+    let (files, _) = run(&design, &rows);
+    let s = &sheets(&files[0].bytes)[0];
+    assert_eq!((s.text(7, 10), s.text(7, 11)), ("40.0", "40"));
+    assert_eq!((s.text(7, 6), s.text(7, 7)), ("✓", "✓"));
+    assert_eq!(s.text(7, 8), "Needs a pump");
+}
+
+#[test]
+fn an_excel_table_keeps_one_name_for_each_column() {
+    let list = Some(ListDesign { row: 2, last_row: 3, ..Default::default() });
+    let one = |at: &str, key: &str| (at.to_owned(), cell(vec![field(key, Format::default())]));
+    let cells = [one("A2", "who/name"), one("B2", "who/address"), one("C2", "marks")].into();
+    let mut design = Design {
+        sheets: vec![SheetDesign { name: "Table".into(), list, cells, ..Default::default() }],
+        ..Default::default()
+    };
+    // Two columns called "Score" would be a damaged file to Excel.
+    let budget = cell(vec![field("budget", Format::default())]);
+    add_column(&mut design, 0, AddedColumn { col: 4, like_next: false }, &[(1, words("Score")), (2, budget.clone())]);
+    let (files, _) = run(&design, &submissions());
+    let table = part_text(&files[0].bytes, "xl/tables/table1.xml");
+    assert!(table.contains(r#"ref="A1:D6""#) && table.contains(r#"<tableColumns count="4""#), "{table}");
+    let s = &sheets(&files[0].bytes)[2];
+    assert_eq!((s.text(1, 4), s.text(6, 4), s.text(1, 6)), ("Score2", "5000", "300"));
+    assert!(table.contains(r#"name="Score2""#), "{table}");
+
+    let nobody = without(&["who/address", "marks"], submissions());
+    let files = run_asked(&design, &["who/address", "marks"], &nobody);
+    let table = part_text(&files[0].bytes, "xl/tables/table1.xml");
+    assert!(table.contains(r#"ref="A1:C6""#) && !table.contains("Village"), "{table}");
+    let s = &sheets(&files[0].bytes)[2];
+    // The sum beside the table names the score, so it is only hidden.
+    assert_eq!((s.text(1, 2), widths(s)[1], s.text(1, 3), s.text(6, 3)), ("Score", 0.0, "Score2", "5000"));
+}
+
+/// The sheet with headings in two levels and numbered columns.
+fn levels(keys: &[(&str, &str)]) -> Design {
+    let one = |(at, key): &(&str, &str)| ((*at).to_owned(), cell(vec![field(key, Format::default())]));
+    let list = Some(ListDesign { row: 5, last_row: 5, ..Default::default() });
+    let cells = keys.iter().map(one).collect();
+    Design {
+        sheets: vec![SheetDesign { name: "Levels".into(), list, cells, ..Default::default() }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn headings_in_two_levels_and_numbers_close_up() {
+    let keys = [("B5", "who/name"), ("C5", "who/address"), ("D5", "marks"), ("E5", "budget"), ("F5", "remarks")];
+    let design = levels(&keys);
+    let row = |s: &SheetView, r: u32| (1..=5).map(|c| s.text(r, c).to_owned()).collect::<Vec<_>>();
+    let rows = without(&["who/address", "marks"], submissions()[..2].to_vec());
+    let files = run_asked(&design, &["who/address", "marks"], &rows);
+    let s = &sheets(&files[0].bytes)[4];
+    // "Papers" was over three columns, and "Approved by" began in one that is gone.
+    assert_eq!(row(s, 2), ["No", "Name", "Papers", "Remarks", ""]);
+    assert_eq!((s.text(3, 3), s.text(5, 3), s.text(8, 3)), ("Land", "1000", "Approved by"));
+    assert_eq!(row(s, 4), ["१", "२", "३", "४", ""]);
+    assert_eq!((s.cell(2, 4).unwrap().span, s.cell(6, 4).unwrap().span), (Some((2, 2)), Some((2, 1))));
+
+    // A column that is merged over two goes as a whole.
+    let rows = without(&["remarks"], submissions()[..2].to_vec());
+    let s = &sheets(&run_asked(&design, &["remarks"], &rows)[0].bytes)[4];
+    assert_eq!((s.columns.len(), s.cell(1, 1).unwrap().span), (5, Some((5, 1))));
+    assert_eq!(row(s, 4), ["१", "२", "३", "४", "५"]);
+
+    // The last column with the signature under it stays, although nobody was asked.
+    let all = ["who/address", "marks", "budget"];
+    let s = &sheets(&run_asked(&design, &all, &without(&all, submissions()))[0].bytes)[4];
+    assert_eq!((s.text(2, 3), s.text(3, 3), s.text(11, 3)), ("Papers", "Land", "Approved by"));
+}
+
+#[test]
+fn an_added_column_has_a_heading_over_two_rows_and_a_number() {
+    let mut design = levels(&[("B5", "who/name"), ("F5", "remarks")]);
+    let marks = cell(vec![field("marks", Format::default())]);
+    add_column(&mut design, 0, AddedColumn { col: 8, like_next: false }, &[(2, words("Marks")), (5, marks.clone())]);
+    add_column(&mut design, 0, AddedColumn { col: 3, like_next: false }, &[(2, words("Phone")), (5, marks)]);
+    let (files, _) = run(&design, &submissions()[..2]);
+    let s = &sheets(&files[0].bytes)[4];
+    let span = |r, c| s.cell(r, c).unwrap().span;
+    assert_eq!((s.text(2, 3), span(2, 3), s.text(2, 9), span(2, 9)), ("Phone", Some((1, 2)), "Marks", Some((1, 2))));
+    assert_eq!(
+        (s.text(2, 4), span(2, 4), span(5, 7), span(1, 1)),
+        ("Papers", Some((3, 1)), Some((2, 1)), Some((9, 1)))
+    );
+    let numbers: Vec<&str> = (1..=9).map(|c| s.text(4, c)).collect();
+    assert_eq!(numbers, ["१", "२", "३", "४", "५", "६", "७", "", "८"]);
+    assert_eq!((s.text(5, 3), s.text(5, 7), s.text(5, 9)), ("40", "ठीक छ", "40"));
 }

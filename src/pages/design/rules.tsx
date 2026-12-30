@@ -247,7 +247,7 @@ export const ruleStyles = stylex.create({
   option: { scrollMarginBlock: space[3], borderTopWidth: { default: 1, ":first-child": 0 }, borderTopStyle: "solid", borderTopColor: colors.border },
   head: { display: "flex", alignItems: "center", gap: space[2], width: "100%", minHeight: 40, paddingInline: 10, fontSize: font.ui, fontWeight: 500, textAlign: "start" },
   trigger: { borderRadius: radius.lg, cursor: "pointer", outline: "none", boxShadow: { default: null, ":focus-visible": `inset 0 0 0 2px ${colors.ring}` } },
-  switch: { paddingInlineEnd: space[2] },
+  switch: { paddingBlock: space[2], paddingInlineEnd: space[2] },
   grow: { flexGrow: 1, minWidth: 0 },
   name: { flexShrink: 0 },
   value: { flexGrow: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "end", fontWeight: 400, color: colors.mutedForeground },

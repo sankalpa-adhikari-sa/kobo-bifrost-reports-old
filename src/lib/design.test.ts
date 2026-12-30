@@ -6,13 +6,17 @@ import type { Layout } from "./bindings/Layout"
 import type { SheetView } from "./bindings/SheetView"
 import type { WordView } from "./bindings/WordView"
 import {
+  addColumn,
   autoPart,
   blankFormat,
+  columnAt,
+  columnsKey,
   drop,
   dropInBlank,
   fieldPart,
   fileColumns,
   fileOf,
+  headingRow,
   inTable,
   keptText,
   landing,
@@ -20,6 +24,7 @@ import {
   moveCell,
   partDesign,
   pasteRows,
+  removeColumn,
   removeLink,
   setBlank,
   setGroup,
@@ -112,6 +117,48 @@ describe("the list", () => {
   })
 })
 
+describe("added columns", () => {
+  const setUp = () => {
+    let design = drop(empty, view, layout, { row: 1, col: 1 }, fieldPart("title")).design
+    for (const [col, key] of ["no", "name", "kattha", "bigha"].entries()) design = drop(design, view, layout, { row: 6, col: col + 1 }, fieldPart(key)).design
+    return design
+  }
+  const where = (design: Design) => Object.fromEntries([...whereUsed(sheetIn(design, "List"))].map(([key, cells]) => [key, cells.join()]))
+
+  it("moves what comes after it, and has its heading beside the others", () => {
+    const { design, cell } = addColumn(setUp(), view, layout, 2, "after", " Phone ")
+    expect(cell).toBe("C6")
+    expect(where(design)).toEqual({ title: "A1", no: "A6", name: "B6", kattha: "D6", bigha: "E6" })
+    expect(sheetIn(design, "List")).toMatchObject({ added: [{ col: 3, likeNext: false }], cells: { C5: { parts: [textPart("Phone")] } } })
+    expect(columnsKey(design)).not.toBe(columnsKey(setUp()))
+  })
+
+  it("leaves a title that begins there where it is", () => {
+    const { design, cell } = addColumn(setUp(), view, layout, 1, "before", "Code")
+    expect(cell).toBe("A6")
+    expect(where(design)).toEqual({ title: "A1", no: "B6", name: "C6", kattha: "D6", bigha: "E6" })
+  })
+
+  it("keeps the numbers of several right, and takes one out again", () => {
+    let design = addColumn(setUp(), view, layout, 4, "after", "Last").design
+    design = addColumn(design, view, layout, 2, "after", "Phone").design
+    expect(sheetIn(design, "List").added.map((a) => a.col)).toEqual([3, 6])
+    const wider = { ...view, columns: [...view.columns, 100, 100], rows: view.rows.map((r) => (r.row === 1 ? { ...r, cells: [cell(1, "Farmers", [6, 1])] } : r)) }
+    const without = removeColumn(design, wider, 3)
+    expect(sheetIn(without, "List").added).toEqual([{ col: 5, likeNext: false }])
+    expect(where(without)).toEqual(where(setUp()))
+    expect(Object.keys(sheetIn(without, "List").cells)).not.toContain("C5")
+  })
+
+  it("stands beside all of a column that is merged over several", () => {
+    const merged = { ...view, rows: [...view.rows, { row: 6, height: 20, cells: [cell(2, "", [2, 1])] }] }
+    expect(columnAt(merged, listAt(6), 3)).toEqual([2, 3])
+    expect(addColumn(setUp(), merged, layout, 2, "after", "").cell).toBe("D6")
+    // "Land" goes over two columns, so it has no place for another heading.
+    expect(headingRow({ ...view, rows: view.rows.filter((r) => r.row !== 5) }, { ...layout, header: [4, 4] }, [3, 3])).toBeNull()
+  })
+})
+
 describe("groups", () => {
   const grouped = (heading: string) => {
     const file = { ...view, rows: [...view.rows, { row: 6, height: 20, cells: [cell(1, heading, [4, 1])] }] }
@@ -144,7 +191,7 @@ it("names the files after what they are split by", () => {
 
 it("puts the person in the file names when every submission gets a file", () => {
   const cells = { C6: { parts: [fieldPart("place")] }, B6: { parts: [fieldPart("name")] }, A6: { parts: [fieldPart("count")] } }
-  const design: Design = { ...empty, fileName: [textPart("Card")], sheets: [{ name: "List", list: null, cells }] }
+  const design: Design = { ...empty, fileName: [textPart("Card")], sheets: [{ name: "List", list: null, cells, added: [] }] }
   const names = new Set(["name", "place"])
   const named = splitAs(design, "perSubmission", names)
   expect(named).toMatchObject({ split: { kind: "perSubmission" }, fileName: [textPart("Card"), textPart(" "), fieldPart("name")] })

@@ -6,15 +6,17 @@ import { Button } from "@/components/ui/button"
 import { Notice } from "@/components/ui/feedback"
 import type { Auto } from "@/lib/bindings/Auto"
 import { cellAt, setCell, zoneOf } from "@/lib/design"
-import { parseCell } from "@/lib/format"
+import { cellName, parseCell } from "@/lib/format"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
+import { ColumnTools, isInColumn } from "./column-tools"
 import { type SheetEditor, useEditor, useSheet } from "./context"
 import { PartsEditor } from "./parts-editor"
 
 export function CellPanel() {
   const { change } = useEditor()
-  const { cell, sheet, view, layout } = useSheet()
+  const editor = useSheet()
+  const { cell, sheet, view, layout } = editor
   if (!cell) {
     return (
       <div {...stylex.props(styles.none)}>
@@ -30,7 +32,9 @@ export function CellPanel() {
   const parts = sheet.cells[cell]?.parts ?? []
   const inFile = cellAt(view, row, col)
   // The words above the column, or before the cell, tell people more than "C9".
-  const title = layout && (zone === "list" || zone === "old") ? headingOf(view.rows, layout.header, col) : ""
+  const inColumn = isInColumn(editor, row, col)
+  const heading = layout && inColumn ? headingOf(editor, layout.header, col) : ""
+  const title = zone === "list" || zone === "old" ? heading : ""
   const grouped = !!list?.group
   const letters: Auto[] = nepal ? ["groupLatin", "groupLetter"] : ["groupLatin"]
   const autos: Auto[] =
@@ -77,14 +81,18 @@ export function CellPanel() {
           )}
         </>
       )}
+      {inColumn && <ColumnTools key={`${sheet.name}-${col}`} title={heading} />}
     </div>
   )
 }
 
 /** The lowest heading over a column, also when it is merged over several. */
-function headingOf(rows: SheetEditor["view"]["rows"], [from, to]: [number, number], col: number): string {
+function headingOf({ view, sheet }: SheetEditor, [from, to]: [number, number], col: number): string {
   for (let r = to; r >= from; r--) {
-    const found = rows.find((x) => x.row === r)?.cells.find((c) => c.text.trim() && col >= c.col && col < c.col + (c.span?.[0] ?? 1))
+    // One written here, as an added column has, counts before what is in the file.
+    const written = sheet.cells[cellName(r, col)]?.parts.map((p) => (p.kind === "text" ? p.text : "")).join("").trim()
+    if (written) return written
+    const found = view.rows.find((x) => x.row === r)?.cells.find((c) => c.text.trim() && col >= c.col && col < c.col + (c.span?.[0] ?? 1))
     if (found) return found.text.trim().replace(/\s+/g, " ")
   }
   return ""

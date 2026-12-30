@@ -19,4 +19,8 @@ repeat: string | null, filters: Array<Filter>, sort: Array<Sort>,
 /**
  * When several submissions have the same answer here, only the newest is written.
  */
-newestPer: string | null, growRows: boolean, };
+newestPer: string | null, growRows: boolean, 
+/**
+ * Leave out the columns whose question nobody in the file was asked.
+ */
+skipUnasked: boolean, };

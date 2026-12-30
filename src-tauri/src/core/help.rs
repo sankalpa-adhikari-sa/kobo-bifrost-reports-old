@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{Core, Progress, TemplateSource, find_layout, look_at, read_template};
+use super::{Core, Progress, TemplateSource, draw, find_layout, look_at, read_template};
 use crate::ai::{Claude, Paper, Place, Wish};
 use crate::docx::Template;
 use crate::docx::make::{Change, paragraphs, possible, with_blanks};
@@ -199,7 +199,7 @@ impl Core {
             }
             return Ok(out);
         }
-        let (sheets, _) = look_at(&template, self.nepal())?;
+        let sheets = draw(&template, &design)?.sheets;
         let gone = || Error::msg("This sheet is not in the file.");
         let view = sheets.iter().find(|s| Some(s.name.as_str()) == sheet).ok_or_else(gone)?;
         let columns = open_columns(view, &design);

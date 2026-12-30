@@ -3,6 +3,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { toast } from "@/components/ui/toast"
 import { api, queries, queryClient, readAfter } from "@/lib/api"
 import type { Design } from "@/lib/bindings/Design"
+import { columnsKey } from "@/lib/design"
 
 type State = { past: Design[]; now: Design; future: Design[]; tag: string | null }
 type Change = (design: Design) => Design
@@ -55,7 +56,11 @@ export function useDesignHistory(id: number, saved: Design) {
     waiting.current = waiting.current
       .then(() => api.saveDesign(id, design))
       .then(() => {
-        queryClient.setQueryData(queries.report(id).queryKey, (r) => r && { ...r, design })
+        const { queryKey } = queries.report(id)
+        const before = queryClient.getQueryData(queryKey)
+        queryClient.setQueryData(queryKey, (r) => r && { ...r, design })
+        // Its sheets are drawn with the added columns.
+        if (before && columnsKey(before.design) !== columnsKey(design)) void queryClient.invalidateQueries({ queryKey, exact: true })
         void queryClient.invalidateQueries({ queryKey: queries.reports.queryKey })
         void queryClient.invalidateQueries({ queryKey: ["people"] })
       })

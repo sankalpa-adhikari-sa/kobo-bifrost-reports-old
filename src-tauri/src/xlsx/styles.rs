@@ -96,6 +96,48 @@ impl Styles {
         self.with_format(style, &format!("[$-4000439]{format}"))
     }
 
+    /// The same style for any kind of answer: a mark in a column that looks like one with dates is
+    /// no date. Nepali digits stay.
+    pub fn neutral(&mut self, style: u32) -> u32 {
+        match self.number_format(style) {
+            None => style,
+            Some(f) if f.contains("[$-4000439]") => self.with_format(style, "[$-4000439]General"),
+            Some(_) => self.with_format(style, "General"),
+        }
+    }
+
+    /// The same style with letters: the Symbol font shows Greek ones instead.
+    pub fn with_letters(&mut self, style: u32) -> u32 {
+        const KEY: &str = "letters";
+        if let Some(&known) = self.derived.get(&(style, KEY.to_owned())) {
+            return known;
+        }
+        let mut names = (0..).map_while(|i| self.item("fonts", i)).filter_map(|f| f.child("name")?.attr("val"));
+        let name = names.find(|n| !super::view::is_symbol(n)).unwrap_or("Calibri").to_owned();
+        let Some(mut font) = self.font(style).cloned() else { return style };
+        for part in ["charset", "family", "scheme"] {
+            font.remove_children(part);
+        }
+        if let Some(n) = font.child_mut("name") {
+            n.set_attr("val", name);
+        }
+        let Some(root) = self.doc.as_mut().map(|d| &mut d.root) else { return style };
+        let Some(fonts) = root.child_mut("fonts") else { return style };
+        let id = fonts.elements().count();
+        fonts.children.push(super::dom::Node::Element(font));
+        recount(fonts);
+        let Some(xfs) = root.child_mut("cellXfs") else { return style };
+        let Some(mut xf) = xfs.elements().nth(style as usize).cloned() else { return style };
+        xf.set_attr("fontId", id.to_string());
+        xf.set_attr("applyFont", "1");
+        let new = xfs.elements().count() as u32;
+        xfs.children.push(super::dom::Node::Element(xf));
+        recount(xfs);
+        self.derived.insert((style, KEY.to_owned()), new);
+        self.changed = true;
+        new
+    }
+
     fn with_format(&mut self, style: u32, format: &str) -> u32 {
         if let Some(&known) = self.derived.get(&(style, format.to_owned())) {
             return known;

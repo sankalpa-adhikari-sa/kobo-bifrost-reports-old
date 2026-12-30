@@ -1,6 +1,6 @@
 // The list of a sheet: which submissions, in which order, and which rows of the file.
 import * as stylex from "@stylexjs/stylex"
-import { Eraser, Group, Table2, UnfoldVertical } from "lucide-react"
+import { Eraser, Group, Table2, TableColumnsSplit, UnfoldVertical } from "lucide-react"
 import { useCallback } from "react"
 
 import { QuestionPicker } from "@/components/question-picker"
@@ -96,6 +96,17 @@ export function ListPanel() {
           <UnfoldVertical size={14} aria-hidden {...stylex.props(ruleStyles.faint)} />
           <div {...stylex.props(ruleStyles.grow)}>
             <Switch label="Taller rows for long answers" checked={list.growRows} onChange={(growRows) => set({ growRows })} />
+          </div>
+        </li>
+        <li {...stylex.props(ruleStyles.option, ruleStyles.head, ruleStyles.switch)}>
+          <TableColumnsSplit size={14} aria-hidden {...stylex.props(ruleStyles.faint)} />
+          <div {...stylex.props(ruleStyles.grow)}>
+            <Switch
+              label="Leave out empty columns"
+              help="When the form asked nobody in the file that question."
+              checked={list.skipUnasked}
+              onChange={(skipUnasked) => set({ skipUnasked })}
+            />
           </div>
         </li>
       </Options>

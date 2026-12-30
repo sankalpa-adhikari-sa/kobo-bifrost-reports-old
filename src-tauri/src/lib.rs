@@ -109,6 +109,7 @@ pub fn run() {
             commands::list_reports,
             commands::create_report,
             commands::get_report,
+            commands::get_sheets,
             commands::save_design,
             commands::rename_report,
             commands::set_schedule,

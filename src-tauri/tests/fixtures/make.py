@@ -74,6 +74,19 @@ plain["E1"] = "=SUM(People[Score])"
 
 card = wb.create_sheet("Card")
 card["A1"], card["B1"], card["A2"], card["B2"] = "Name", None, "Visit", None
+
+# Headings in two levels, numbered columns, and a column that is merged over two.
+levels = wb.create_sheet("Levels")
+for at, text in {"A1": "Applicants", "A2": "No", "B2": "Name", "C2": "Papers", "C3": "ID", "D3": "Tax", "E3": "Land",
+                 "F2": "Remarks", "D7": "Approved by"}.items():
+    levels[at] = text
+for c, n in enumerate("१२३४५६", 1):
+    levels.cell(4, c, n)
+for area in ["A1:G1", "A2:A3", "B2:B3", "C2:E2", "F2:G3", "F4:G4", "F5:G5", "D7:E7"]:
+    levels.merge_cells(area)
+for row in levels["A2:G5"]:
+    for cell in row:
+        cell.border = box
 raw = io.BytesIO(); wb.save(raw)
 
 # As Excel writes a column of like formulas: once, then pointed at.

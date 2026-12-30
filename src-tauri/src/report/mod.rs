@@ -1,6 +1,7 @@
 pub mod amounts;
 pub mod build;
 pub mod check;
+pub mod columns;
 pub mod facts;
 pub mod model;
 pub mod suggest;

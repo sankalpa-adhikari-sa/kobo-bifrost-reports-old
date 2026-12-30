@@ -19,6 +19,8 @@ What a report can also do:
 | Only the newest submission of each person | **List** |
 | One row for each household member, or for each entry of any repeating group | **List** |
 | One file for each submission, district or project | **File** |
+| To leave out the columns of questions the form asked nobody in the file | **Leave out empty columns** in **List** |
+| A column your Excel file does not have | Click a cell of the list, then **Add a column**. Your own file is not changed |
 | Answers from a second form about the same person | **File** |
 | ✓ and ✗ instead of Yes and No, another way to write dates and amounts, or land in another unit | Click the cell |
 | Photos in the Excel file | Click the cell with the photo question, then **Write: The photo** |

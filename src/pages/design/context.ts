@@ -33,6 +33,10 @@ export type SheetEditor = {
   sheet: SheetDesign
   /** The selected cell: `C7`. */
   cell: string | null
+  /** Puts a new column beside the one of the selected cell. */
+  addColumn: (side: "before" | "after", heading: string) => Promise<void>
+  /** Takes the column of the selected cell out again. */
+  removeColumn: () => Promise<void>
 }
 
 export type Selected = { blank: string } | { part: string }

@@ -29,10 +29,12 @@ import type { RunResult } from "./bindings/RunResult"
 import type { Schedule } from "./bindings/Schedule"
 import type { SharedReport } from "./bindings/SharedReport"
 import type { SheetDesign } from "./bindings/SheetDesign"
+import type { Sheets } from "./bindings/Sheets"
 import type { Status } from "./bindings/Status"
 import type { Submission } from "./bindings/Submission"
 import type { TemplateSource } from "./bindings/TemplateSource"
 import type { WantedField } from "./bindings/WantedField"
+import { columnsKey } from "./design"
 
 export type Problem = { kind: "notConnected" | "badToken" | "offline" | "template" | "leftOut" | "noKey" | "badKey" | "noBlanks" | "other"; message: string }
 
@@ -145,6 +147,9 @@ export const queries = {
   check: (id: number) => queryOptions({ queryKey: ["check", id], queryFn: () => invoke<Checked>("check_report", { id, progress: channel() }), staleTime: 0 }),
   reports: queryOptions({ queryKey: ["reports"], queryFn: () => invoke<ReportInfo[]>("list_reports") }),
   report: (id: number) => queryOptions({ queryKey: ["report", id], queryFn: () => afterSaving(() => invoke<Report>("get_report", { id })) }),
+  /** The sheets of its file with the columns that a design adds to them. */
+  sheets: (id: number, design: Design) =>
+    queryOptions({ queryKey: ["report", id, "sheets", columnsKey(design)], queryFn: () => invoke<Sheets>("get_sheets", { id, design }), gcTime: 3_600_000 }),
   people: (uid: string) => queryOptions({ queryKey: ["people", uid], queryFn: () => afterSaving(() => invoke<People>("get_people", { uid, progress: channel() })) }),
   /** Never one from before: what is written elsewhere would be lost when it is saved again. */
   person: (uid: string, id: number) =>

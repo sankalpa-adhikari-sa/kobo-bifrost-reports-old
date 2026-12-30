@@ -1,10 +1,12 @@
-//! Cell references, and moving them when a list grows or shrinks.
+//! Cell references, and moving them when a list grows or shrinks or a column comes or goes.
 //!
 //! A list in a template is one pattern row (plus any old data under it). Filling it puts any
 //! number of rows there, so everything that points into or past it has to follow: formulas,
 //! merged cells, print areas, tables, pictures.
 
 use formualizer::parse::tokenizer::{TokenStream, TokenSubType, TokenType};
+
+use super::dom::Element;
 
 pub const MAX_ROW: u32 = 1_048_576;
 pub const MAX_COL: u32 = 16_384;
@@ -44,10 +46,10 @@ impl CellRef {
         if letters == 0 || letters > 3 {
             return None;
         }
-        let col = rest[..letters].bytes().fold(0u32, |n, b| n * 26 + (b.to_ascii_uppercase() - b'A') as u32 + 1);
+        let col = parse_col(&rest[..letters])?;
         let (abs_row, digits) = strip_dollar(&rest[letters..]);
         let row = parse_row(digits)?;
-        (col <= MAX_COL).then_some(Self { row, col, abs_row, abs_col })
+        Some(Self { row, col, abs_row, abs_col })
     }
 
     pub fn name(&self) -> String {
@@ -61,6 +63,14 @@ fn strip_dollar(text: &str) -> (bool, &str) {
         Some(rest) => (true, rest),
         None => (false, text),
     }
+}
+
+fn parse_col(letters: &str) -> Option<u32> {
+    if !(1..=3).contains(&letters.len()) || !letters.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let col = letters.bytes().fold(0u32, |n, b| n * 26 + (b.to_ascii_uppercase() - b'A') as u32 + 1);
+    (col <= MAX_COL).then_some(col)
 }
 
 fn parse_row(digits: &str) -> Option<u32> {
@@ -77,6 +87,8 @@ pub enum Area {
     Range(CellRef, CellRef),
     /// Whole rows, `$5:$5`: each end's row and whether it is absolute.
     Rows((u32, bool), (u32, bool)),
+    /// Whole columns, `$A:$C`, in the same way.
+    Cols((u32, bool), (u32, bool)),
 }
 
 impl Area {
@@ -88,7 +100,10 @@ impl Area {
                 (None, None) => {
                     let (abs_a, a) = strip_dollar(a);
                     let (abs_b, b) = strip_dollar(b);
-                    Some(Area::Rows((parse_row(a)?, abs_a), (parse_row(b)?, abs_b)))
+                    match (parse_row(a), parse_row(b)) {
+                        (Some(a), Some(b)) => Some(Area::Rows((a, abs_a), (b, abs_b))),
+                        _ => Some(Area::Cols((parse_col(a)?, abs_a), (parse_col(b)?, abs_b))),
+                    }
                 }
                 _ => None,
             },
@@ -102,6 +117,10 @@ impl Area {
             Area::Rows((a, abs_a), (b, abs_b)) => {
                 let d = |abs: &bool| if *abs { "$" } else { "" };
                 format!("{}{a}:{}{b}", d(abs_a), d(abs_b))
+            }
+            Area::Cols((a, abs_a), (b, abs_b)) => {
+                let d = |abs: &bool| if *abs { "$" } else { "" };
+                format!("{}{}:{}{}", d(abs_a), col_name(*a), d(abs_b), col_name(*b))
             }
         }
     }
@@ -199,8 +218,66 @@ pub fn translate(formula: &str, rows: i64, cols: i64) -> String {
             Area::Cell(c) => Area::Cell(cell(c)),
             Area::Range(a, b) => Area::Range(cell(a), cell(b)),
             Area::Rows((a, x), (b, y)) => Area::Rows((shift(a, x, rows, MAX_ROW), x), (shift(b, y, rows, MAX_ROW), y)),
+            Area::Cols((a, x), (b, y)) => Area::Cols((shift(a, x, cols, MAX_COL), x), (shift(b, y, cols, MAX_COL), y)),
         })
     })
+}
+
+/// Whether an address is on a sheet. `named`: the sheet written with it; without one it is on the
+/// sheet of its formula, and `here` says whether that is this one.
+pub fn is_on(named: Option<&str>, sheet: &str, here: bool) -> bool {
+    named.map_or(here, |name| name.to_lowercase() == sheet.to_lowercase())
+}
+
+/// Rows or columns of a sheet that go somewhere else, for everything that points at them.
+pub trait Moves {
+    /// `here`: the formula sits on the sheet that changes, so addresses without a sheet name are
+    /// on it too.
+    fn formula(&self, formula: &str, sheet: &str, here: bool, at: At) -> String;
+
+    /// Moves a space-separated list of ranges (`sqref`). Empty when all of it is gone.
+    fn sqref(&self, sqref: &str) -> String;
+
+    /// A name of the workbook, such as its print area.
+    fn defined(&self, _name: &str, formula: &str, sheet: &str) -> String {
+        self.formula(formula, sheet, false, At::Outside)
+    }
+
+    /// An Excel table on the sheet.
+    fn table(&self, root: &mut Element) {
+        root.walk_mut(&mut |e| move_attr(e, "ref", self));
+    }
+
+    /// The row under the corner of a picture or a note.
+    fn row_under(&self, row: u32) -> u32 {
+        row
+    }
+
+    /// The column under it.
+    fn col_under(&self, col: u32) -> u32 {
+        col
+    }
+}
+
+pub fn move_attr(e: &mut Element, name: &str, moves: &(impl Moves + ?Sized)) {
+    if let Some(value) = e.attr(name) {
+        let moved = moves.sqref(value);
+        e.set_attr(name, moved);
+    }
+}
+
+impl Moves for Plan {
+    fn formula(&self, formula: &str, sheet: &str, here: bool, at: At) -> String {
+        Plan::formula(self, formula, sheet, here, at)
+    }
+
+    fn sqref(&self, sqref: &str) -> String {
+        Plan::sqref(self, sqref)
+    }
+
+    fn row_under(&self, row: u32) -> u32 {
+        if row > self.block.end() { self.outside(row) } else { row }
+    }
 }
 
 /// The part of a template sheet that repeats, in template rows.
@@ -336,19 +413,14 @@ impl Plan {
             Area::Rows((a, x), (b, y)) => {
                 Area::Rows((self.row(a, x, at, Side::First), x), (self.row(b, y, at, Side::Last), y))
             }
+            Area::Cols(..) => area,
         }
     }
 
     /// Moves the addresses of a formula. `here`: the formula sits on the sheet being filled, so
     /// addresses without a sheet name are on it too.
     pub fn formula(&self, formula: &str, sheet: &str, here: bool, at: At) -> String {
-        map_formula(formula, |named, area, aggregate| {
-            let ours = match named {
-                Some(name) => name.eq_ignore_ascii_case(sheet) || name.to_lowercase() == sheet.to_lowercase(),
-                None => here,
-            };
-            ours.then(|| self.area(area, at, aggregate))
-        })
+        map_formula(formula, |named, area, aggregate| is_on(named, sheet, here).then(|| self.area(area, at, aggregate)))
     }
 
     /// Moves a space-separated list of ranges (`sqref`), seen from outside the list.
@@ -450,5 +522,6 @@ mod tests {
     fn copies_formulas_like_excel() {
         assert_eq!(translate("SUM(K7:T7)*$B$1+C$2", 3, 1), "SUM(L10:U10)*$B$1+D$2");
         assert_eq!(translate("IF(A1=\"B2\",मूल्य,0)", 1, 0), "IF(A2=\"B2\",मूल्य,0)");
+        assert_eq!(translate("SUM(B:B)+COUNTA($A:$C)", 1, 1), "SUM(C:C)+COUNTA($A:$C)");
     }
 }

@@ -2,7 +2,7 @@ import { autoScrollForElements } from "@atlaskit/pragmatic-drag-and-drop-auto-sc
 import { dropTargetForElements } from "@atlaskit/pragmatic-drag-and-drop/element/adapter"
 import { combine } from "@atlaskit/pragmatic-drag-and-drop/utils/combine"
 import * as stylex from "@stylexjs/stylex"
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
 import { WandSparkles } from "lucide-react"
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
@@ -15,11 +15,12 @@ import { Page } from "@/components/ui/page"
 import { toast } from "@/components/ui/toast"
 import { api, queries } from "@/lib/api"
 import type { Auto } from "@/lib/bindings/Auto"
+import type { Design } from "@/lib/bindings/Design"
 import type { FormDetail } from "@/lib/bindings/FormDetail"
 import type { Part } from "@/lib/bindings/Part"
 import type { Preview } from "@/lib/bindings/Preview"
 import type { Report } from "@/lib/bindings/Report"
-import { changeSheet, drop, landing, moveCell, setCell, setList, sheetIn, whereUsed, zoneOf } from "@/lib/design"
+import { addColumn, changeSheet, drop, landing, moveCell, removeColumn, setCell, setList, sheetIn, whereUsed, zoneOf } from "@/lib/design"
 import { cellName, parseCell } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -78,14 +79,16 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   const setup = useSetup(report, form)
   const { history, catalog, mode, setMode } = setup
   const { design, change, amend } = history
-  const sheets = report.sheets.filter((s) => !s.hidden)
+  const client = useQueryClient()
+  const drawn = useQuery({ ...queries.sheets(id, design), placeholderData: keepPreviousData }).data ?? report
+  const sheets = drawn.sheets.filter((s) => !s.hidden)
   const [tab, setTab] = useState<Tab>("cell")
   const [sheetName, setSheetName] = useState(() => design.sheets.find((s) => sheets.some((v) => v.name === s.name))?.name ?? sheets[0]?.name ?? "")
   const [selected, setSelected] = useState<Place | null>(null)
   const [zoom, changeZoom] = useZoom("zoom", 0.8)
 
   const view = sheets.find((s) => s.name === sheetName) ?? sheets[0]
-  const layout = report.layouts[report.sheets.findIndex((s) => s.name === view?.name)] ?? null
+  const layout = drawn.layouts[drawn.sheets.findIndex((s) => s.name === view?.name)] ?? null
   const sheet = useMemo(() => sheetIn(design, view?.name ?? ""), [design, view?.name])
   const cell = selected ? cellName(selected.row, selected.col) : null
 
@@ -144,6 +147,13 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
     select(parseCell(moved.cell))
   }
 
+  /** The sheet is drawn with its new columns first, so no answer shows in a wrong one meanwhile. */
+  const changeColumns = async (next: (design: Design) => Design, to: Place) => {
+    await client.ensureQueryData(queries.sheets(id, next(design)))
+    change(next)
+    select(to)
+  }
+
   const clear = () => {
     if (cell && view && sheet.cells[cell]) change((d) => setCell(d, view.name, cell, null))
   }
@@ -156,7 +166,20 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
     )
   }
   const editor: Editor = { report, design, change, catalog, languages: form.schema.languages, used, autos: (sheet.list?.group ? inGroups : always).filter((a) => nepal || a !== "groupLetter"), put }
-  const inSheet: SheetEditor = { view, layout, sheet, cell }
+  const inSheet: SheetEditor = {
+    view,
+    layout,
+    sheet,
+    cell,
+    addColumn: async (side, heading) => {
+      if (!selected) return
+      const add = (d: Design) => addColumn(d, view, layout, selected.col, side, heading)
+      await changeColumns((d) => add(d).design, parseCell(add(design).cell))
+    },
+    removeColumn: async () => {
+      if (selected) await changeColumns((d) => removeColumn(d, view, selected.col), selected)
+    },
+  }
   const names = sheets.map((s) => s.name)
   return (
     <EditorContext value={editor}>
@@ -221,7 +244,7 @@ function SheetNote() {
     try {
       const found = await api.suggestSheet(report.info.id, view.name)
       if (Object.keys(found.cells).length === 0) toast.done("No column was recognised", { description: "Drag the questions onto the cells where their answers go." })
-      else change((d) => changeSheet(d, view.name, () => found))
+      else change((d) => changeSheet(d, view.name, (s) => ({ ...found, added: s.added })))
     } catch (e) {
       toast.problem(e)
     } finally {

@@ -8,7 +8,7 @@ use formualizer::{XlsxRecalculateOptions, recalculate_xlsx_bytes};
 use super::dom::{Element, Node};
 use super::package::Package;
 use super::pictures::{Place, add_pictures};
-use super::refs::{Area, At, Block, CellRef, MAX_ROW, Plan, cell_name, col_name, translate};
+use super::refs::{Area, At, Block, CellRef, MAX_ROW, Moves, Plan, cell_name, col_name, move_attr, translate};
 use super::styles::Styles;
 use crate::error::{Error, Result};
 use crate::photo::Photo;
@@ -62,6 +62,8 @@ pub struct SheetFill {
     pub fixed: HashMap<(u32, u32), CellOut>,
     /// Make rows taller when their text needs it.
     pub grow_rows: bool,
+    /// Columns of the list whose question nobody was asked (report/columns.rs).
+    pub unasked: Vec<u32>,
     /// The photos of its cells, by id.
     pub photos: HashMap<String, Vec<u8>>,
 }
@@ -208,7 +210,7 @@ fn rows_with(rows: &BTreeMap<u32, Element>, cells: &HashMap<(u32, u32), CellOut>
 }
 
 /// Takes the rows out of `sheetData`, giving rows and cells the addresses some writers leave out.
-fn take_rows(root: &mut Element) -> Result<BTreeMap<u32, Element>> {
+pub(super) fn take_rows(root: &mut Element) -> Result<BTreeMap<u32, Element>> {
     let mut rows = BTreeMap::new();
     let mut next = 1;
     let Some(data) = root.child_mut("sheetData") else { return Ok(rows) };
@@ -229,7 +231,7 @@ fn take_rows(root: &mut Element) -> Result<BTreeMap<u32, Element>> {
 
 /// Excel writes a column of like formulas once and lets the other cells point at it. Rows are
 /// about to be copied and dropped, so every cell gets its own formula first.
-fn unshare_formulas(rows: &mut BTreeMap<u32, Element>) {
+pub(super) fn unshare_formulas(rows: &mut BTreeMap<u32, Element>) {
     let mut masters: HashMap<String, (CellRef, String)> = HashMap::new();
     for row in rows.values_mut() {
         for cell in row.elements_mut() {
@@ -356,9 +358,14 @@ impl Writer<'_> {
     }
 
     /// Puts a value in a cleared cell and returns the style that shows it properly.
-    fn write(&mut self, cell: &mut Element, out: &CellOut, style: u32) -> u32 {
+    fn write(&mut self, cell: &mut Element, out: &CellOut, mut style: u32) -> u32 {
         // The Symbol font has a tick and a cross only where these letters are.
         let symbol = self.styles.font_name(style).is_some_and(super::view::is_symbol);
+        if let (true, CellValue::Text(s)) = (symbol, &out.value)
+            && s.chars().filter(char::is_ascii_alphabetic).count() > 1
+        {
+            style = self.styles.with_letters(style);
+        }
         let text = |cell: &mut Element, s: &str| {
             let s = match s {
                 "" => return,
@@ -522,7 +529,7 @@ fn move_sheet_parts(root: &mut Element, plan: &Plan, sheet: &str) {
         links.children.retain(|n| {
             !matches!(n, Node::Element(e) if e.attr("ref").and_then(Area::parse).is_some_and(|a| match a {
                 Area::Cell(c) | Area::Range(c, _) => (plan.block.row..=plan.block.last).contains(&c.row),
-                Area::Rows(..) => false,
+                Area::Rows(..) | Area::Cols(..) => false,
             }))
         });
         links.walk_mut(&mut |e| move_attr(e, "ref", plan));
@@ -530,35 +537,7 @@ fn move_sheet_parts(root: &mut Element, plan: &Plan, sheet: &str) {
             root.remove_children("hyperlinks");
         }
     }
-    let first = plan.groups.first().map_or(At::Outside, |g| At::Entry(0, g.data));
-    for name in [
-        "conditionalFormatting",
-        "dataValidations",
-        "protectedRanges",
-        "ignoredErrors",
-        "autoFilter",
-        "sortState",
-        "extLst",
-    ] {
-        for part in root.elements_mut().filter(|e| e.is(name)) {
-            part.walk_mut(&mut |e| {
-                move_attr(e, "sqref", plan);
-                move_attr(e, "ref", plan);
-                if e.is("sqref") {
-                    let text = e.text();
-                    e.set_text(plan.sqref(&text));
-                } else if (e.is("formula")
-                    || e.is("formula1")
-                    || e.is("formula2")
-                    || (e.is("f") && !e.children.is_empty()))
-                    && e.elements().next().is_none()
-                {
-                    let text = e.text();
-                    e.set_text(plan.formula(&text, sheet, true, first));
-                }
-            });
-        }
-    }
+    move_rules(root, plan, sheet, plan.groups.first().map_or(At::Outside, |g| At::Entry(0, g.data)));
     if let Some(breaks) = root.child_mut("rowBreaks") {
         for b in breaks.elements_mut() {
             if let Some(id) = b.attr("id").and_then(|i| i.parse().ok()) {
@@ -574,10 +553,36 @@ fn move_sheet_parts(root: &mut Element, plan: &Plan, sheet: &str) {
     }
 }
 
-fn move_attr(e: &mut Element, name: &str, plan: &Plan) {
-    if let Some(value) = e.attr(name) {
-        let moved = plan.sqref(value);
-        e.set_attr(name, moved);
+/// What a sheet has for ranges of its cells.
+pub(super) const RULES: &[&str] = &[
+    "conditionalFormatting",
+    "dataValidations",
+    "protectedRanges",
+    "ignoredErrors",
+    "autoFilter",
+    "sortState",
+    "extLst",
+];
+
+pub(super) fn is_formula(e: &Element) -> bool {
+    let named = e.is("formula") || e.is("formula1") || e.is("formula2") || (e.is("f") && !e.children.is_empty());
+    named && e.elements().next().is_none()
+}
+
+/// `first`: where the first cell of a rule is, which its formulas are written for.
+pub(super) fn move_rules(root: &mut Element, moves: &impl Moves, sheet: &str, first: At) {
+    for part in root.elements_mut().filter(|e| RULES.iter().any(|r| e.is(r))) {
+        part.walk_mut(&mut |e| {
+            move_attr(e, "sqref", moves);
+            move_attr(e, "ref", moves);
+            if e.is("sqref") {
+                let text = e.text();
+                e.set_text(moves.sqref(&text));
+            } else if is_formula(e) {
+                let text = e.text();
+                e.set_text(moves.formula(&text, sheet, true, first));
+            }
+        });
     }
 }
 
@@ -606,13 +611,19 @@ fn move_merge(range: &str, plan: &Plan) -> Vec<String> {
 
 /// Things outside the sheet's own part that point into it: other sheets' formulas, names (the
 /// print area is one), tables, pictures, notes and charts.
-fn move_related_parts(package: &mut Package, sheet_path: &str, plan: &Plan, sheet: &str) -> Result<()> {
+pub(super) fn move_related_parts(
+    package: &mut Package,
+    sheet_path: &str,
+    moves: &impl Moves,
+    sheet: &str,
+) -> Result<()> {
     let workbook = package.workbook_path()?;
     package.edit(&workbook, |root| {
         if let Some(names) = root.child_mut("definedNames") {
             for n in names.elements_mut() {
                 let text = n.text();
-                n.set_text(plan.formula(&text, sheet, false, At::Outside));
+                let name = n.attr("name").unwrap_or_default().to_owned();
+                n.set_text(moves.defined(&name, &text, sheet));
             }
         }
     })?;
@@ -620,11 +631,10 @@ fn move_related_parts(package: &mut Package, sheet_path: &str, plan: &Plan, shee
         if other.path != sheet_path {
             package.edit(&other.path, |root| {
                 root.walk_mut(&mut |e| {
-                    if ["f", "formula", "formula1", "formula2"].iter().any(|n| e.is(n)) && e.elements().next().is_none()
-                    {
+                    if is_formula(e) {
                         let text = e.text();
                         if !text.is_empty() {
-                            e.set_text(plan.formula(&text, sheet, false, At::Outside));
+                            e.set_text(moves.formula(&text, sheet, false, At::Outside));
                         }
                     }
                 });
@@ -641,32 +651,32 @@ fn move_related_parts(package: &mut Package, sheet_path: &str, plan: &Plan, shee
             root.walk_mut(&mut |e| {
                 if e.is("f") && e.elements().next().is_none() {
                     let text = e.text();
-                    e.set_text(plan.formula(&text, sheet, false, At::Outside));
+                    e.set_text(moves.formula(&text, sheet, false, At::Outside));
                 }
             });
         })?;
     }
     for rel in package.relationships(sheet_path)? {
         match rel.kind.as_str() {
-            "table" => package.edit(&rel.target, |root| root.walk_mut(&mut |e| move_attr(e, "ref", plan)))?,
+            "table" => package.edit(&rel.target, |root| moves.table(root))?,
             "comments" | "threadedComment" => {
-                package.edit(&rel.target, |root| root.walk_mut(&mut |e| move_attr(e, "ref", plan)))?
+                package.edit(&rel.target, |root| root.walk_mut(&mut |e| move_attr(e, "ref", moves)))?
             }
             "drawing" => package.edit(&rel.target, |root| {
                 root.walk_mut(&mut |e| {
-                    // Zero-based rows, inside the `from` and `to` of a picture's position.
-                    if e.is("row")
+                    // Zero-based, inside the `from` and `to` of a picture's position.
+                    if (e.is("row") || e.is("col"))
                         && e.elements().next().is_none()
-                        && let Ok(r) = e.text().trim().parse::<u32>()
-                        && r + 1 > plan.block.end()
+                        && let Ok(n) = e.text().trim().parse::<u32>()
                     {
-                        e.set_text((plan.outside(r + 1) - 1).to_string());
+                        let moved = if e.is("row") { moves.row_under(n + 1) } else { moves.col_under(n + 1) };
+                        e.set_text((moved - 1).to_string());
                     }
                 });
             })?,
             "vmlDrawing" => {
                 if let Some(vml) = package.get(&rel.target).and_then(|d| std::str::from_utf8(d).ok()) {
-                    let moved = move_note_boxes(vml, plan);
+                    let moved = move_note_boxes(vml, moves);
                     package.set(&rel.target, moved.into_bytes());
                 }
             }
@@ -677,14 +687,16 @@ fn move_related_parts(package: &mut Package, sheet_path: &str, plan: &Plan, shee
 }
 
 /// The boxes of cell notes are in an old format that is not always valid XML.
-fn move_note_boxes(vml: &str, plan: &Plan) -> String {
-    let row = |text: &str| -> Option<String> {
-        let r: u32 = text.trim().parse().ok()?;
-        Some(if r + 1 > plan.block.end() { plan.outside(r + 1) - 1 } else { r }.to_string())
-    };
+fn move_note_boxes(vml: &str, moves: &impl Moves) -> String {
+    let number = |text: &str| text.trim().parse::<u32>().ok();
+    let row = |text: &str| number(text).map(|r| (moves.row_under(r + 1) - 1).to_string());
+    let col = |text: &str| number(text).map(|c| (moves.col_under(c + 1) - 1).to_string());
     let tag = |name: &str| regex::Regex::new(&format!(r"(<x:{name}>)([^<]*)(</x:{name}>)")).expect("a fixed pattern");
     let moved = tag("Row").replace_all(vml, |c: &regex::Captures| {
         format!("{}{}{}", &c[1], row(&c[2]).unwrap_or_else(|| c[2].to_owned()), &c[3])
+    });
+    let moved = tag("Column").replace_all(&moved, |c: &regex::Captures| {
+        format!("{}{}{}", &c[1], col(&c[2]).unwrap_or_else(|| c[2].to_owned()), &c[3])
     });
     tag("Anchor")
         .replace_all(&moved, |c: &regex::Captures| {
@@ -692,11 +704,14 @@ fn move_note_boxes(vml: &str, plan: &Plan) -> String {
             let parts: Vec<String> = c[2]
                 .split(',')
                 .enumerate()
-                .map(
-                    |(i, p)| {
-                        if i == 2 || i == 6 { row(p).unwrap_or_else(|| p.to_owned()) } else { p.trim().to_owned() }
-                    },
-                )
+                .map(|(i, p)| {
+                    match i {
+                        0 | 4 => col(p),
+                        2 | 6 => row(p),
+                        _ => None,
+                    }
+                    .unwrap_or_else(|| p.trim().to_owned())
+                })
                 .collect();
             format!("{}{}{}", &c[1], parts.join(", "), &c[3])
         })

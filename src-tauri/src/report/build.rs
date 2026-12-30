@@ -9,6 +9,7 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use super::check::written_in;
+use super::columns;
 use super::model::{
     Auto, CellContent, Choice, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Sort, Split,
 };
@@ -22,6 +23,7 @@ use crate::error::{Error, Result};
 use crate::kobo::form::{Field, FieldKind, FormSchema};
 use crate::photo::Photo;
 use crate::xlsx::refs::CellRef;
+use crate::xlsx::view::Viewer;
 use crate::xlsx::{Block, CellOut, CellValue, GroupRows, Package, SheetFill, fill_sheet, recalculate};
 
 pub struct Source<'a> {
@@ -128,7 +130,13 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
         }
         return Ok(outcome);
     }
-    let template = Package::open(source.template)?;
+    let mut template = Package::open(source.template)?;
+    let fixed = columns::add(&mut template, source.design)?;
+    let skips = |s: &SheetDesign| s.list.as_ref().is_some_and(|l| l.skip_unasked);
+    let views = match source.design.sheets.iter().any(skips) {
+        true => Viewer::new(&template)?.sheets(&template)?,
+        false => vec![],
+    };
     let extension = if template.has_macros() { "xlsm" } else { "xlsx" };
     let mut calculated = true;
     for part in &parts {
@@ -136,6 +144,10 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
         package.make_plain()?;
         for sheet in &source.design.sheets {
             if let Some(mut fill) = ctx.sheet(sheet, part)? {
+                fill.fixed.retain(|at, _| !columns::is_fixed(&fixed, &sheet.name, *at));
+                if let Some(view) = views.iter().find(|v| v.name == sheet.name) {
+                    columns::leave_out(&mut package, view, &mut fill)?;
+                }
                 outcome.missing_photos += load_photos(&mut fill, source.photos);
                 fill_sheet(&mut package, &fill)?;
             }
@@ -439,6 +451,9 @@ impl<'a> Context<'a> {
             }
             fill.groups.push(out);
         }
+        if list.skip_unasked && number > 0 {
+            fill.unasked = self.unasked(&cells, block.row, &fill.groups, &groups);
+        }
         if number == 0 {
             // An empty list keeps one row, with nothing in the cells that would have had answers.
             let nothing = |wanted: &dyn Fn(u32) -> bool| {
@@ -457,6 +472,43 @@ impl<'a> Context<'a> {
         }
         fill.block = Some(block);
         Ok(Some(fill))
+    }
+
+    /// The columns of a list that stay empty because the form asked nobody in it. A question that
+    /// everybody is asked is not one of them: without answers its column is there to be filled in.
+    fn unasked(
+        &self,
+        cells: &[(CellRef, &CellContent)],
+        row: u32,
+        written: &[GroupRows],
+        groups: &[Vec<&Record>],
+    ) -> Vec<u32> {
+        let entries = || written.iter().flat_map(|g| &g.entries);
+        let asked = |key: &str| {
+            let plain = Part::Field { key: key.to_owned(), format: Format::default() };
+            !self.fields.get(key).is_some_and(|f| f.conditional)
+                || groups.iter().flatten().any(|r| {
+                    let scope = Scope { one: Some(r), many: &[], row_number: 0, number_in_group: 0, group: 0 };
+                    self.part(&plain, &scope).0 != Written::Nothing
+                })
+        };
+        let mut out: Vec<u32> = cells
+            .iter()
+            .filter(|(at, _)| at.row == row)
+            .filter(|(at, content)| {
+                let mut keys = content.parts.iter().flat_map(|p| match p {
+                    Part::Field { key, format } => vec![Some(key.as_str()), format.otherwise.as_deref()],
+                    _ => vec![],
+                });
+                let has_question = content.parts.iter().any(|p| matches!(p, Part::Field { .. }));
+                has_question
+                    && entries().all(|e| e.get(&at.col).is_none_or(columns::is_empty))
+                    && !keys.any(|k| k.is_some_and(asked))
+            })
+            .map(|(at, _)| at.col)
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     /// The submissions a list writes, without the older ones of each person when it says so.

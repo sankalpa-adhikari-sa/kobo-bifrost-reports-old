@@ -289,6 +289,57 @@ fn an_office_in_another_country() {
 }
 
 #[test]
+fn chapters_are_about_what_their_heading_names() {
+    let schema = FormSchema::from_content(&json!({"translations": [null], "survey": [
+        {"type": "text", "name": "client", "label": ["Name of the client"]},
+        {"type": "text", "name": "village", "label": ["Village"]},
+        {"type": "select_one", "select_from_list_name": "p", "name": "q7", "label": ["Project"]},
+    ], "choices": [
+        {"list_name": "p", "name": "w", "label": ["Water"]}, {"list_name": "p", "name": "g", "label": ["Gardens"]},
+    ]}));
+    let one = |id: i64, client: &str, project: &str| json!({"_id": id, "client": client, "village": "Reedham", "q7": project});
+    let submissions = vec![one(1, "Rosa", "w"), one(2, "Omar", "g"), one(3, "Mei", "w")];
+    let chapter = |n: &str| {
+        let rows: String = ["1", "2", "3"].iter().map(|i| row(&[i, "[Name of the client]", "[Village]"])).collect();
+        p(&format!("{n}. [Name of project {n}]"))
+            + &table(&(row(&["No.", "Client", "Village"]) + &rows))
+            + &p("[Write the main problems seen in this project]")
+    };
+    let template = docx(&["1", "2", "3"].map(chapter).concat());
+    let word = suggest_word(&Template::open(&template).unwrap(), &schema, &records(&schema, &submissions), false);
+    let made = make_for(&template, &Design { word: Some(word), ..Default::default() }, schema, submissions, false);
+    let text = made.text(0);
+    assert!(text.starts_with("1. Water\n") && text.contains("\n2. Gardens\n") && !text.contains("3. "), "{text}");
+    assert!(text.find("Mei") < text.find("Gardens") && text.find("Gardens") < text.find("Omar"), "{text}");
+}
+
+#[test]
+fn what_the_form_asks_in_the_same_words_is_not_asked_again() {
+    let schema = FormSchema::from_content(&json!({"translations": [null], "survey": [
+        {"type": "text", "name": "head", "label": ["कार्यालय प्रमुखको नाम"]},
+        {"type": "text", "name": "learnt", "label": ["भ्रमणबाट प्राप्त मुख्य सिकाइ"]},
+        {"type": "begin_repeat", "name": "staff", "label": ["टोली"]},
+        {"type": "text", "name": "staff_name", "label": ["कर्मचारीको नाम"]},
+        {"type": "text", "name": "post", "label": ["पद"]},
+        {"type": "end_repeat"},
+    ]}));
+    let submissions = vec![json!({"_id": 1, "head": "राम", "learnt": "पानी चाहिन्छ", "staff": [
+        {"staff/staff_name": "सीता", "staff/post": "अधिकृत"}, {"staff/staff_name": "हरि", "staff/post": "प्राविधिक"},
+    ]})];
+    let staff: String = ["१", "२", "३"].iter().map(|i| row(&[i, "श्री [कर्मचारीको नाम]", "[पद]"])).collect();
+    let body = p("[कार्यालय प्रमुखको नाम] [टोली प्रमुखको नाम]")
+        + &p("[भ्रमणबाट प्राप्त मुख्य सिकाइ लेख्नुहोस्]")
+        + &p("[अनुगमनको समग्र निष्कर्ष लेख्नुहोस्]")
+        + &table(&(row(&["क्र.सं.", "नाम", "पद"]) + &staff));
+    let template = docx(&body);
+    let word = suggest_word(&Template::open(&template).unwrap(), &schema, &records(&schema, &submissions), true);
+    let made = make_for(&template, &Design { word: Some(word), ..Default::default() }, schema, submissions, true);
+    let text = made.text(0);
+    assert!(text.starts_with("राम [टोली प्रमुखको नाम]\nपानी चाहिन्छ\n[अनुगमनको समग्र निष्कर्ष लेख्नुहोस्]\n"), "{text}");
+    assert!(text.contains("श्री सीता|अधिकृत\n") && text.contains("श्री हरि|प्राविधिक\n"), "{text}");
+}
+
+#[test]
 fn more_lines_stay_under_the_first() {
     let hanging = "<w:p><w:pPr><w:ind w:left=\"600\" w:hanging=\"500\"/></w:pPr>";
     let template = docx(&(p("(क) पहिलो") + &p("(ख) [थप काम लेख्नुहोस्]").replacen("<w:p>", hanging, 1)));

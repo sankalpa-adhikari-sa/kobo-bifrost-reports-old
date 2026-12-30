@@ -130,6 +130,18 @@ pub struct SheetDesign {
     pub list: Option<ListDesign>,
     /// By cell address in the template: `C7`.
     pub cells: BTreeMap<String, CellContent>,
+    /// Columns that are not in the file itself. All addresses here count them.
+    pub added: Vec<AddedColumn>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct AddedColumn {
+    /// Its number: 3 is C.
+    pub col: u32,
+    /// It looks like the column after it instead of the one before.
+    pub like_next: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -148,6 +160,8 @@ pub struct ListDesign {
     /// When several submissions have the same answer here, only the newest is written.
     pub newest_per: Option<String>,
     pub grow_rows: bool,
+    /// Leave out the columns whose question nobody in the file was asked.
+    pub skip_unasked: bool,
 }
 
 /// Entries put together under a heading that repeats.
