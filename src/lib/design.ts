@@ -110,6 +110,35 @@ export function placeOf({ row, lastRow, across }: ListDesign): string {
   return `column ${columnName(across.col)}, ${row === lastRow ? `row ${row}` : `rows ${row} to ${lastRow}`}`
 }
 
+/** How far above a table its title can stand. */
+const TITLE_ROWS = 3
+
+/** The words that stand on their own above a row: "Suitable applications". Not a line that asks for something, such as "Date: ....". */
+function titleAbove(view: SheetView, row: number, within = TITLE_ROWS): string {
+  for (const above of view.rows.filter((r) => r.row < row && r.row >= row - within).toReversed()) {
+    const [only, ...more] = above.cells.filter((c) => c.text.trim() || c.formula)
+    const text = only?.text.trim().replace(/\s+/g, " ") ?? ""
+    if (!only || /[.…_]{2,}$/.test(text)) continue
+    return more.length === 0 && !only.formula && /\p{L}/u.test(text) ? text.replace(/\s*[:：]$/, "") : ""
+  }
+  return ""
+}
+
+/** What the file calls a table. Empty when it does not say. */
+export const tableTitle = (view: SheetView, table: Layout): string => titleAbove(view, table.header[0])
+
+/** What the file calls a list, by the table it fills. Empty when it does not say. */
+export function listTitle(view: SheetView, lists: readonly ListDesign[], tables: readonly Layout[], list: ListDesign): string {
+  const table = tableOf(lists, tables, list)
+  // One that starts well below a table is not that table.
+  if (table && list.row <= table.lastRow + 1) return tableTitle(view, table)
+  const [from, to] = blockOf(list)
+  const { across } = list
+  const hasTitles = !!across && view.rows.some((r) => isBetween(r.row, from, to) && titleBeside(view, r.row, across.col))
+  // What is further above one on its own is about something else, such as a signature.
+  return titleAbove(view, from, hasTitles ? TITLE_ROWS : 1)
+}
+
 /** The rows of a list in the file, with the heading and the subtotal of its groups. */
 export const blockOf = ({ row, lastRow, across, group }: ListDesign): [number, number] => (across ? [row, lastRow] : [group?.headRow ?? row, group?.footRow ?? lastRow])
 

@@ -286,7 +286,8 @@ const moving = ":is([data-starting-style], [data-ending-style])"
 
 export const ruleStyles = stylex.create({
   hint: { fontSize: font.xs, lineHeight: 1.5, color: colors.mutedForeground },
-  pair: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: space[2] },
+  // A label that needs two lines leaves the fields beside each other.
+  pair: { display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "end", gap: space[2] },
   start: { alignSelf: "flex-start" },
   options: { borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.card },
   option: { scrollMarginBlock: space[3], borderTopWidth: { default: 1, ":first-child": 0 }, borderTopStyle: "solid", borderTopColor: colors.border },

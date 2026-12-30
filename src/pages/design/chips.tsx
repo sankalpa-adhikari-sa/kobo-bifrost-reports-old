@@ -2,10 +2,12 @@
 import * as stylex from "@stylexjs/stylex"
 
 import type { CellContent } from "@/lib/bindings/CellContent"
+import type { ListDesign } from "@/lib/bindings/ListDesign"
 import type { Part } from "@/lib/bindings/Part"
 import { autoNames, isInWords } from "@/lib/design"
+import { cellName } from "@/lib/format"
 import { type Catalog, readableName } from "@/lib/questions"
-import { radius } from "@/styles/tokens.stylex"
+import { font, radius } from "@/styles/tokens.stylex"
 
 import { useDrag } from "./drag"
 
@@ -33,7 +35,14 @@ export function CellChips({ cell, content, catalog, zoom }: { cell: string; cont
   )
 }
 
+/** Where a list starts, in the green of its row on the sheet: "6", or "B4" when it grows to the right. */
+export function ListMark({ list: { row, across }, on }: { list: ListDesign; on: boolean }) {
+  return <span {...stylex.props(styles.mark, !on && styles.markOff)}>{across ? cellName(row, across.col) : row}</span>
+}
+
 const styles = stylex.create({
+  mark: { flexShrink: 0, minWidth: 30, paddingInline: 7, paddingBlock: 1, borderRadius: radius.full, fontSize: font.xs, fontWeight: 700, lineHeight: 1.6, textAlign: "center", color: "white", backgroundColor: "#1f7a45" },
+  markOff: { color: "#1f7a45", backgroundColor: "#dff2e6" },
   chips: {
     display: "flex",
     alignItems: "center",

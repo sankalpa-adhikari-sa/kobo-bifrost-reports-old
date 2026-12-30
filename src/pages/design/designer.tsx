@@ -21,13 +21,13 @@ import type { Layout } from "@/lib/bindings/Layout"
 import type { Part } from "@/lib/bindings/Part"
 import type { Preview } from "@/lib/bindings/Preview"
 import type { Report } from "@/lib/bindings/Report"
-import { addColumn, around, changeSheet, columnZone, drop, landing, listAcross, listAt, listWith, moveCell, placeOf, removeColumn, rowZone, setCell, setList, setParts, sheetIn, startList as startIn, whereUsed, zoneOf } from "@/lib/design"
+import { addColumn, around, changeSheet, columnZone, drop, landing, listAcross, listAt, listTitle, listWith, moveCell, placeOf, removeColumn, rowZone, setCell, setList, setParts, sheetIn, startList as startIn, whereUsed, zoneOf } from "@/lib/design"
 import { capital, cellName, columnName, parseCell } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { AskClaude } from "./ask-claude"
 import { CellPanel } from "./cell-panel"
-import { CellChips } from "./chips"
+import { CellChips, ListMark } from "./chips"
 import { type Editor, EditorContext, SheetContext, type SheetEditor, useEditor, useSheet } from "./context"
 import { isDragged } from "./drag"
 import { FilePanel } from "./file-panel"
@@ -102,10 +102,14 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
     return new Map([...cells].map(([key, [first, ...more]]) => [key, more.length > 0 ? `${first} +${more.length}` : (first ?? "")]))
   }, [sheet])
 
-  const select = (place: Place) => {
+  /** Selects a cell and shows what goes into it. */
+  const show = (place: Place) => {
     setSelected(place)
     if (tab !== "file") setTab("cell")
   }
+
+  /** For clicks. With the lists open an empty cell stands for its list, or for the place of a new one. */
+  const select = (place: Place) => (tab === "list" && !sheet.cells[cellName(place.row, place.col)] ? setSelected(place) : show(place))
 
   /** Puts something into a cell, then writes it the way the old entries there are written. */
   const place = (part: Part, at: Place) => {
@@ -126,7 +130,7 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
       toast.done(`The list now has one ${own.across ? "column" : "row"} for every entry of “${title}”`)
     }
     change(() => next)
-    select(target)
+    show(target)
     if (!question) return
     const rows: [number, number] = own && !own.across ? [own.row, own.lastRow] : [target.row, target.row]
     const cols: [number, number] = own?.across ? [own.across.col, own.across.lastCol] : [target.col, target.col]
@@ -158,14 +162,14 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
     if (!view) return
     const moved = moveCell(design, view, tables, from, at)
     change(() => moved.design)
-    select(parseCell(moved.cell))
+    show(parseCell(moved.cell))
   }
 
   /** The sheet is drawn with its new columns first, so no answer shows in a wrong one meanwhile. */
   const changeColumns = async (next: (design: Design) => Design, to: Place) => {
     await client.ensureQueryData(queries.sheets(id, next(design)))
     change(next)
-    select(to)
+    show(to)
   }
 
   /** Selects a cell in the row of a list, or in its column, and stays with the settings of the list. */
@@ -198,9 +202,7 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
       const next = startIn(design, view.name, start, row, instead)
       const own = sheetIn(next, view.name).lists.find((l) => l.across && l.row <= row && row <= l.lastRow)
       change((d) => startIn(d, view.name, start, row, instead))
-      if (!own?.across) return
-      setSelected({ row: own.row, col: own.across.col })
-      toast.done(`The list grows to the right from column ${columnName(own.across.col)}`, { description: "Under “List” you can change where it starts, and which rows belong to it." })
+      if (own?.across) setSelected({ row: own.row, col: own.across.col })
     } catch (e) {
       toast.problem(e)
     }
@@ -287,7 +289,7 @@ function replaced(what: "row" | "column", first: number, last: number): string {
 /** One line above the sheet: what happens with it. */
 function SheetNote() {
   const { report, design, change, catalog } = useEditor()
-  const { sheet, view, list, goTo } = useSheet()
+  const { sheet, view, tables, list, goTo } = useSheet()
   const [asking, setAsking] = useState(false)
   if (list) {
     const { row, lastRow, across, repeat, filters } = list
@@ -298,8 +300,8 @@ function SheetNote() {
         {several && (
           <div {...stylex.props(styles.noteLists)}>
             {sheet.lists.map((l) => (
-              <button key={l.row} type="button" aria-label={`List in ${placeOf(l)}`} aria-pressed={l === list} onClick={() => goTo(l.row)} {...stylex.props(styles.noteRow, styles.noteButton, l !== list && styles.noteOther)}>
-                {l.across ? cellName(l.row, l.across.col) : l.row}
+              <button key={l.row} type="button" title={listTitle(view, sheet.lists, tables, l)} aria-label={`List in ${placeOf(l)}`} aria-pressed={l === list} onClick={() => goTo(l.row)} {...stylex.props(styles.noteButton)}>
+                <ListMark list={l} on={l === list} />
               </button>
             ))}
           </div>
@@ -472,8 +474,7 @@ const styles = stylex.create({
   noteText: { flexGrow: 1, minWidth: 0, paddingBlock: 4, lineHeight: 1.6 },
   noteRow: { paddingInline: 7, paddingBlock: 1, borderRadius: radius.full, fontSize: font.xs, fontWeight: 700, color: "white", backgroundColor: "#1f7a45" },
   noteLists: { display: "flex", flexShrink: 0, gap: space[1] },
-  noteButton: { cursor: "pointer", lineHeight: 1.6, outline: "none", boxShadow: { default: null, ":focus-visible": `0 0 0 2px ${colors.ring}` } },
-  noteOther: { color: { default: "#1f7a45", ":hover": "white" }, backgroundColor: { default: "#dff2e6", ":hover": "#1f7a45" } },
+  noteButton: { display: "flex", borderRadius: radius.full, cursor: "pointer", outline: "none", boxShadow: { default: null, ":hover": "0 0 0 1px #1f7a45", ":focus-visible": `0 0 0 2px ${colors.ring}` } },
   sheetList: { display: "flex", flexGrow: 1, minWidth: 0, gap: 2, overflowX: "auto", scrollbarWidth: "none" },
   sheet: {
     display: "inline-flex",

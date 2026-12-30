@@ -27,6 +27,7 @@ import {
   landing,
   listAcross,
   listAt,
+  listTitle,
   listWith,
   moveCell,
   openTables,
@@ -51,6 +52,7 @@ import {
   splitBy,
   startList,
   sumNames,
+  tableTitle,
   textPart,
   titleBeside,
   unknownNames,
@@ -187,6 +189,24 @@ describe("several lists on a sheet", () => {
     expect([5, 6, 9, 10, 13, 14, 20].filter((row) => canStart(first, two, row))).toEqual([10, 20])
     // A single answer in the old entries means that no list is wanted there.
     expect(openTables(sheet(setCell(empty, "List", "B7", { parts: [textPart("x")] })), two).map((t) => t.row)).toEqual([14])
+  })
+
+  it("calls them what the file does", () => {
+    const row = (n: number, ...texts: string[]) => ({ row: n, height: 20, cells: texts.map((text, i) => cell(i + 1, text)) })
+    const titled = (...rows: SheetView["rows"]): SheetView => ({ ...view, rows })
+    // A blank row between them, a line that asks for something, and the last row of the table before.
+    const file = titled(row(1, "Suitable  farmers:"), row(2, "Date: ......"), row(4, "No", "Name"), row(11, "Total", "5"), row(12, "Not suitable"), row(13, "No", "Name"))
+    expect(two.map((t) => tableTitle(file, t))).toEqual(["Suitable farmers", "Not suitable"])
+    expect(two.map((t) => tableTitle(titled(row(3, "1"), row(12, "Total", "5")), t))).toEqual(["", ""])
+    const { lists } = sheet(setUp())
+    expect(lists.map((l) => listTitle(file, lists, two, l))).toEqual(["Suitable farmers", "Not suitable"])
+    // One further down is not that table, and one to the right has its title above its own rows.
+    expect(listTitle(file, [listAt(20)], two, listAt(20))).toBe("")
+    expect(listTitle(file, [listAcross(13, 15, 2)], two, listAcross(13, 15, 2))).toBe("Not suitable")
+    // Without titles beside it, only what stands right above it is about it.
+    const signed = titled(row(20, "Signed by"), row(23, "Visits"), row(27, "Name"))
+    expect([21, 22, 24].map((r) => listTitle(signed, [listAcross(r, r, 2)], two, listAcross(r, r, 2)))).toEqual(["Signed by", "", "Visits"])
+    expect(listTitle(signed, [listAcross(25, 27, 2)], two, listAcross(25, 27, 2))).toBe("Visits")
   })
 
   it("keeps them apart", () => {

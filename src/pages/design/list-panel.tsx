@@ -1,30 +1,32 @@
 // The lists of a sheet: which submissions, in which order, and which rows of the file.
+import { Toggle } from "@base-ui/react/toggle"
+import { ToggleGroup } from "@base-ui/react/toggle-group"
 import * as stylex from "@stylexjs/stylex"
-import { Eraser, Group, Plus, Table2, TableColumnsSplit, Trash2, UnfoldVertical } from "lucide-react"
+import { Columns3, Eraser, Group, Repeat2, Rows3, TableColumnsSplit, UnfoldVertical } from "lucide-react"
 import { useCallback, useState } from "react"
 
 import { QuestionPicker } from "@/components/question-picker"
 import { Button } from "@/components/ui/button"
 import { Field, Select, Switch } from "@/components/ui/controls"
-import { Empty } from "@/components/ui/feedback"
 import type { Across } from "@/lib/bindings/Across"
 import type { ListDesign } from "@/lib/bindings/ListDesign"
-import { canStart, isFree, openTables, placeOf, removeList, removeSheet, roomFor, setGroup, setList, setListColumns, setListRows } from "@/lib/design"
-import { capital, columnName, parseCell } from "@/lib/format"
+import { listTitle, placeOf, removeSheet, roomFor, setGroup, setList, setListColumns, setListRows } from "@/lib/design"
+import { cellName } from "@/lib/format"
 import type { Question } from "@/lib/questions"
-import { colors, font, space } from "@/styles/tokens.stylex"
+import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { useEditor, useSheet } from "./context"
-import { conditionText, LAST_COLUMN, nameOf, NumberInput, Option, Options, RuleOptions, ruleStyles } from "./rules"
+import { Lists } from "./lists"
+import { LAST_COLUMN, nameOf, NumberInput, Option, Options, RuleOptions, ruleStyles } from "./rules"
 
 export function ListPanel() {
-  const { design, change, catalog } = useEditor()
+  const { change, catalog } = useEditor()
   const { sheet, view, tables, list, goTo, startList, startAcross } = useSheet()
   const [turning, setTurning] = useState(false)
   const repeats = catalog.groups.filter((g) => g.kind === "repeat").flatMap((g) => (g.questions[0]?.field.repeat ? [{ value: g.questions[0].field.repeat, label: `Every entry of “${g.title}”` }] : []))
   const inRow = useCallback((q: Question) => !q.field.repeat || q.field.repeat === list?.repeat, [list?.repeat])
 
-  if (!list) return <Starts />
+  if (!list) return <Lists />
 
   const { lists } = sheet
   const { across } = list
@@ -45,175 +47,162 @@ export function ListPanel() {
     const table = tables.find((t) => t.row > list.row && t.header[0] <= list.lastRow) ?? { row: list.row, lastRow: list.row }
     void (right ? startAcross(list.row, null, list) : startList(table.row, table.lastRow, list)).finally(() => setTurning(false))
   }
+  const title = listTitle(view, lists, tables, list)
   return (
     <div {...stylex.props(styles.panel)}>
-      {lists.length > 1 && (
-        <Field label={`One of the ${lists.length} lists on this sheet`}>
-          <Select value={String(list.row)} onChange={(row) => goTo(Number(row))} options={lists.map((l) => ({ value: String(l.row), label: [capital(placeOf(l)), conditionText(l.filters, catalog, design.language)].filter(Boolean).join(": ") }))} />
-        </Field>
-      )}
-      <div>
-        {lists.length === 1 && <h3 {...stylex.props(styles.title)}>{across ? `List from column ${columnName(across.col)}` : `List in row ${list.row}`}</h3>}
-        <p {...stylex.props(styles.text)}>
-          {across ? "Every column of the list is made like this one. What is after it in these rows moves to the right." : "Every row of the list is made like this one. What is below the list moves down."}
-          {lists.length > 1 && " The settings here are only for this list."}
-        </p>
-      </div>
+      <Lists />
 
-      <Field label="Each new entry goes">
-        <Select
-          value={across ? "right" : "down"}
-          disabled={turning}
-          onChange={(way) => turn(way === "right")}
-          options={[
-            { value: "down", label: "Down, in a row of its own" },
-            { value: "right", label: "To the right, in a column of its own" },
-          ]}
-        />
-      </Field>
-      {repeats.length > 0 && (
-        <Field label={`Write one ${across ? "column" : "row"} for`}>
-          <Select value={list.repeat ?? ""} onChange={(repeat) => set({ repeat: repeat || null })} options={[{ value: "", label: "Every submission" }, ...repeats]} />
-        </Field>
-      )}
-      {across && (
-        <div {...stylex.props(ruleStyles.pair)}>
-          <Field label="Starts in column">
-            <NumberInput letters value={across.col} max={LAST_COLUMN} onChange={(col) => col && setColumns({ col })} />
-          </Field>
-          <Field label="Old entries until">
-            <NumberInput letters value={across.lastCol} min={across.col} max={LAST_COLUMN} onChange={(lastCol) => lastCol && setColumns({ lastCol })} />
-          </Field>
-        </div>
-      )}
-      <div {...stylex.props(ruleStyles.pair)}>
-        <Field label={across ? "First row" : "Starts in row"}>
-          <NumberInput value={list.row} min={from} max={across ? list.lastRow : to} onChange={(row) => row && setRows(row, Math.max(row, list.lastRow))} />
-        </Field>
-        <Field label={across ? "Last row" : "Old entries until row"}>
-          <NumberInput value={list.lastRow} min={list.row} max={to} onChange={(last) => last && setRows(list.row, last)} />
-        </Field>
-      </div>
+      <section {...stylex.props(styles.own)}>
+        {lists.length > 1 && <h3 {...stylex.props(styles.title)}>{title ? `Only for “${title}”` : `Only for the list in ${placeOf(list)}`}</h3>}
+        <Direction right={!!across} disabled={turning} onChange={turn} />
+        <Options>
+          <RuleOptions rules={list} onChange={set} sortable={inRow} />
 
-      <Options>
-        <RuleOptions rules={list} onChange={set} sortable={inRow} />
+          <Option icon={Group} title="Groups" value={list.group ? nameOf(catalog, list.group.by) : "None"} on={!!list.group}>
+            <Field label="One part of the list for each" help={list.group ? undefined : "For example the district or the project."}>
+              <QuestionPicker catalog={catalog} value={list.group?.by ?? null} none="No groups" only={inRow} onChange={(by) => change((d) => setGroup(d, view, tables, list.row, by))} />
+            </Field>
+            {list.group && across && (
+              <>
+                <div {...stylex.props(ruleStyles.pair)}>
+                  <Field label="Heading from column">
+                    <NumberInput letters value={across.headCol} empty="None" max={across.col - 1} onChange={(headCol) => setColumns({ headCol })} />
+                  </Field>
+                  <Field label="Subtotal to column">
+                    <NumberInput letters value={across.footCol} empty="None" min={across.lastCol + 1} max={LAST_COLUMN} onChange={(footCol) => setColumns({ footCol })} />
+                  </Field>
+                </div>
+                <p {...stylex.props(ruleStyles.hint)}>The heading and the subtotal are written again for every group.</p>
+              </>
+            )}
+            {list.group && !across && (
+              <>
+                <div {...stylex.props(ruleStyles.pair)}>
+                  <Field label="Heading from row">
+                    <NumberInput value={list.group.headRow} empty="None" min={from} max={list.row - 1} onChange={(headRow) => list.group && set({ group: { ...list.group, headRow } })} />
+                  </Field>
+                  <Field label="Subtotal to row">
+                    <NumberInput value={list.group.footRow} empty="None" min={list.lastRow + 1} max={to} onChange={(footRow) => list.group && set({ group: { ...list.group, footRow } })} />
+                  </Field>
+                </div>
+                <p {...stylex.props(ruleStyles.hint)}>The heading and the subtotal are written again for every group.</p>
+              </>
+            )}
+          </Option>
 
-        <Option icon={Group} title="Groups" value={list.group ? nameOf(catalog, list.group.by) : "None"} on={!!list.group}>
-          <Field label="One part of the list for each" help={list.group ? undefined : "For example the district or the project."}>
-            <QuestionPicker catalog={catalog} value={list.group?.by ?? null} none="No groups" only={inRow} onChange={(by) => change((d) => setGroup(d, view, tables, list.row, by))} />
-          </Field>
-          {list.group && across && (
-            <>
+          {repeats.length > 0 && (
+            <Option icon={Repeat2} title="Written for" value={repeats.find((r) => r.value === list.repeat)?.label ?? "Every submission"} on={!!list.repeat}>
+              <Select aria-label="Written for" value={list.repeat ?? ""} onChange={(repeat) => set({ repeat: repeat || null })} options={[{ value: "", label: "Every submission" }, ...repeats]} />
+            </Option>
+          )}
+
+          <Option icon={across ? Columns3 : Rows3} title="Place in the file" value={across ? `${cellName(list.row, across.col)}:${cellName(list.lastRow, across.lastCol)}` : list.row === list.lastRow ? `Row ${list.row}` : `Rows ${list.row} to ${list.lastRow}`} on={false}>
+            {across && (
               <div {...stylex.props(ruleStyles.pair)}>
-                <Field label="Heading from column">
-                  <NumberInput letters value={across.headCol} empty="None" max={across.col - 1} onChange={(headCol) => setColumns({ headCol })} />
+                <Field label="Starts in column">
+                  <NumberInput letters value={across.col} max={LAST_COLUMN} onChange={(col) => col && setColumns({ col })} />
                 </Field>
-                <Field label="Subtotal to column">
-                  <NumberInput letters value={across.footCol} empty="None" min={across.lastCol + 1} max={LAST_COLUMN} onChange={(footCol) => setColumns({ footCol })} />
+                <Field label="Old entries to">
+                  <NumberInput letters value={across.lastCol} min={across.col} max={LAST_COLUMN} onChange={(lastCol) => lastCol && setColumns({ lastCol })} />
                 </Field>
               </div>
-              <p {...stylex.props(ruleStyles.hint)}>The heading and the subtotal are written again for every group.</p>
-            </>
-          )}
-          {list.group && !across && (
-            <>
-              <div {...stylex.props(ruleStyles.pair)}>
-                <Field label="Heading from row">
-                  <NumberInput value={list.group.headRow} empty="None" min={from} max={list.row - 1} onChange={(headRow) => list.group && set({ group: { ...list.group, headRow } })} />
-                </Field>
-                <Field label="Subtotal to row">
-                  <NumberInput value={list.group.footRow} empty="None" min={list.lastRow + 1} max={to} onChange={(footRow) => list.group && set({ group: { ...list.group, footRow } })} />
-                </Field>
-              </div>
-              <p {...stylex.props(ruleStyles.hint)}>The heading and the subtotal are written again for every group.</p>
-            </>
-          )}
-        </Option>
+            )}
+            <div {...stylex.props(ruleStyles.pair)}>
+              <Field label={across ? "First row" : "Starts in row"}>
+                <NumberInput value={list.row} min={from} max={across ? list.lastRow : to} onChange={(row) => row && setRows(row, Math.max(row, list.lastRow))} />
+              </Field>
+              <Field label={across ? "Last row" : "Old entries to row"}>
+                <NumberInput value={list.lastRow} min={list.row} max={to} onChange={(last) => last && setRows(list.row, last)} />
+              </Field>
+            </div>
+            <p {...stylex.props(ruleStyles.hint)}>The list replaces the old entries. {across ? "What is after them in these rows moves to the right." : "What is below them moves down."}</p>
+          </Option>
 
-        <li {...stylex.props(ruleStyles.option, ruleStyles.head, ruleStyles.switch)}>
-          <UnfoldVertical size={14} aria-hidden {...stylex.props(ruleStyles.faint)} />
-          <div {...stylex.props(ruleStyles.grow)}>
-            <Switch label="Taller rows for long answers" checked={list.growRows} onChange={(growRows) => set({ growRows })} />
-          </div>
-        </li>
-        {!across && (
           <li {...stylex.props(ruleStyles.option, ruleStyles.head, ruleStyles.switch)}>
-            <TableColumnsSplit size={14} aria-hidden {...stylex.props(ruleStyles.faint)} />
+            <UnfoldVertical size={14} aria-hidden {...stylex.props(ruleStyles.faint)} />
             <div {...stylex.props(ruleStyles.grow)}>
-              <Switch
-                label="Leave out empty columns"
-                help="When the form asked nobody in the file that question."
-                checked={list.skipUnasked}
-                onChange={(skipUnasked) => set({ skipUnasked })}
-              />
+              <Switch label="Taller rows for long answers" checked={list.growRows} onChange={(growRows) => set({ growRows })} />
             </div>
           </li>
-        )}
-      </Options>
+          {!across && (
+            <li {...stylex.props(ruleStyles.option, ruleStyles.head, ruleStyles.switch)}>
+              <TableColumnsSplit size={14} aria-hidden {...stylex.props(ruleStyles.faint)} />
+              <div {...stylex.props(ruleStyles.grow)}>
+                <Switch
+                  label="Leave out empty columns"
+                  help="When the form asked nobody in the file that question."
+                  checked={list.skipUnasked}
+                  onChange={(skipUnasked) => set({ skipUnasked })}
+                />
+              </div>
+            </li>
+          )}
+        </Options>
 
-      <div {...stylex.props(styles.buttons)}>
-        {lists.length > 1 && (
-          <Button size="sm" icon={Trash2} onClick={() => change((d) => removeList(d, sheet.name, list.row))}>
-            Remove this list
-          </Button>
-        )}
-        <Button size="sm" icon={Eraser} onClick={() => change((d) => removeSheet(d, sheet.name))}>
-          Leave this sheet as it is in the file
-        </Button>
-      </div>
+      </section>
 
-      <Starts />
+      <Button size="sm" variant="ghost" icon={Eraser} style={styles.leave} onClick={() => change((d) => removeSheet(d, sheet.name))}>
+        Leave this sheet as it is in the file
+      </Button>
     </div>
   )
 }
 
-type Start = { id: string; label: string; start: () => Promise<void> }
-
-/** Where a list can start: in the tables of the file without one, and at the selected cell, from where it can also grow to the right. */
-function Starts() {
-  const { sheet, tables, list, cell, startList, startAcross } = useSheet()
-  const [starting, setStarting] = useState<string | null>(null)
-  const at = cell ? parseCell(cell) : null
-  const word = list ? "Start another list" : "Start the list"
-  const starts: Start[] = openTables(sheet, tables).map((t) => ({ id: `row ${t.row}`, label: `${word} in row ${t.row}`, start: () => startList(t.row, t.lastRow) }))
-  if (at && canStart(sheet, tables, at.row)) starts.push({ id: `row ${at.row}`, label: `${word} in row ${at.row}`, start: () => startList(at.row, at.row) })
-  if (at && isFree(sheet.lists, at.row, at.row)) starts.push({ id: "right", label: `${word} to the right, at ${cell}`, start: () => startAcross(at.row, at.col) })
-  const buttons = starts.map(({ id, label, start }, i) => (
-    <Button
-      key={id}
-      size={list ? "sm" : undefined}
-      icon={list ? Plus : undefined}
-      variant={list || i > 0 ? "outline" : "primary"}
-      pending={starting === id}
-      onClick={() => {
-        setStarting(id)
-        void start().finally(() => setStarting(null))
-      }}
-    >
-      {label}
-    </Button>
-  ))
-  if (list) {
-    return (
-      <div {...stylex.props(styles.another)}>
-        <h3 {...stylex.props(styles.title)}>Another list on this sheet</h3>
-        <p {...stylex.props(styles.text)}>It has its own conditions and its own order. To start it in another place, click a cell there, then come back here.</p>
-        {starts.length > 0 && <div {...stylex.props(styles.buttons)}>{buttons}</div>}
-      </div>
-    )
-  }
+/** Down or to the right, with a small drawing of the new entry. */
+function Direction({ right, disabled, onChange }: { right: boolean; disabled: boolean; onChange: (right: boolean) => void }) {
   return (
-    <Empty small icon={Table2} title="No list on this sheet yet" action={<div {...stylex.props(styles.starts)}>{buttons}</div>}>
-      A list writes one row for every submission, or one column when it grows to the right.{!at && " Click a cell where it should start."}
-    </Empty>
+    <Field label="Each new entry goes">
+      <ToggleGroup aria-label="Each new entry goes" disabled={disabled} value={[right ? "right" : "down"]} onValueChange={([way]) => way && onChange(way === "right")} {...stylex.props(styles.ways)}>
+        <Toggle value="down" {...stylex.props(styles.way)}>
+          <svg width="28" height="22" aria-hidden {...stylex.props(styles.drawing)}>
+            <rect width="28" height="5" rx="1" {...stylex.props(styles.headings)} />
+            <rect y="7.5" width="28" height="5" rx="1" {...stylex.props(styles.entry)} />
+            <rect x="0.5" y="15.5" width="27" height="5" rx="1" {...stylex.props(styles.next)} />
+          </svg>
+          Down
+        </Toggle>
+        <Toggle value="right" {...stylex.props(styles.way)}>
+          <svg width="28" height="22" aria-hidden {...stylex.props(styles.drawing)}>
+            <rect width="7" height="22" rx="1" {...stylex.props(styles.headings)} />
+            <rect x="9.5" width="7" height="22" rx="1" {...stylex.props(styles.entry)} />
+            <rect x="19.5" y="0.5" width="7" height="21" rx="1" {...stylex.props(styles.next)} />
+          </svg>
+          To the right
+        </Toggle>
+      </ToggleGroup>
+    </Field>
   )
 }
 
+const pressed = ":is([data-pressed])"
+
 const styles = stylex.create({
   panel: { display: "flex", flexDirection: "column", gap: space[4] },
-  title: { fontSize: font.sm, fontWeight: 600 },
-  text: { fontSize: font.ui, lineHeight: 1.5, color: colors.mutedForeground },
-  buttons: { display: "flex", flexWrap: "wrap", gap: space[2] },
-  another: { display: "flex", flexDirection: "column", gap: space[2], paddingTop: space[4], borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border },
-  starts: { display: "flex", flexDirection: "column", alignItems: "center", gap: space[2] },
+  own: { display: "flex", flexDirection: "column", gap: space[3] },
+  title: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: font.sm, fontWeight: 600 },
+  ways: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: space[2] },
+  way: {
+    display: "flex",
+    alignItems: "center",
+    gap: space[2],
+    height: 42,
+    paddingInline: 10,
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: { default: colors.border, [pressed]: colors.primary },
+    borderRadius: radius.lg,
+    fontSize: font.ui,
+    fontWeight: 500,
+    whiteSpace: "nowrap",
+    cursor: "pointer",
+    outline: "none",
+    backgroundColor: { default: colors.card, ":hover": colors.muted, [pressed]: `color-mix(in oklch, ${colors.primary} 9%, transparent)` },
+    boxShadow: { default: null, ":focus-visible": `0 0 0 2px ${colors.ring}` },
+    opacity: { default: 1, ":disabled": 0.5 },
+  },
+  drawing: { flexShrink: 0 },
+  headings: { fill: colors.mutedForeground, opacity: 0.35 },
+  entry: { fill: colors.primary },
+  next: { fill: "none", stroke: colors.primary, strokeDasharray: "2.5 2" },
+  leave: { alignSelf: "flex-start", color: colors.mutedForeground },
 })
