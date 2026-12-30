@@ -479,6 +479,8 @@ async fn a_word_report_asks_first() {
     let (server, address) = start().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
+    // Else the clock of the computer decides how numbers are written.
+    app.set_nepal(true).unwrap();
     app.connect(&address, TOKEN).await.unwrap();
     server.rows.lock().unwrap()[0] = with_photo(row(1), &address, "a.jpg");
 
@@ -542,6 +544,8 @@ async fn a_person_has_all_documents() {
     let (server, address) = start().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path());
+    // Else the clock of the computer decides how numbers are written.
+    app.set_nepal(true).unwrap();
     app.connect(&address, TOKEN).await.unwrap();
     let word = |name: &str, body: &str| {
         let path = dir.path().join(format!("{name}.dotx"));

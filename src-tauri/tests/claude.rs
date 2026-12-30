@@ -150,7 +150,10 @@ fn app(dir: &std::path::Path, server: &str, people: i64) -> Core {
         synced_at: None,
     };
     db.save_submissions(&form, &schema(), &submissions(people), "2026-12-29T10:00:00+05:45").unwrap();
-    Core::new(db, Secrets::new(dir), dir.join("out")).with_claude_at(server.to_owned())
+    let core = Core::new(db, Secrets::new(dir), dir.join("out")).with_claude_at(server.to_owned());
+    // Else the clock of the computer decides how dates and numbers are written.
+    core.set_nepal(true).unwrap();
+    core
 }
 
 fn word(dir: &std::path::Path, body: &str) -> TemplateSource {
