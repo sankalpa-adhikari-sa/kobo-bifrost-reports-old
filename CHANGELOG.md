@@ -1,5 +1,29 @@
 # What is new
 
+## 0.1.2
+
+Kobo Excel Builder is now called Kobo Bifrost Reports. Your reports, files, settings and token are still there.
+
+### The new name on your computer
+
+- On Windows and Linux, the new app takes the place of the old one. Look for the new name in your list of programs.
+- On macOS, the app may still have its old name in Applications after the update. It is the new app, so keep it.
+- On Arch Linux, answer y when it asks to remove the old package.
+
+### Excel
+
+- Set up has a new tab, Fields. It lists everything you write yourself, shows what is still missing, and is a place to write it.
+- Click a cell to see its fields, each with its value and its name.
+- The sheet shows what is done: yellow fields are still to write, green ones are written, and grey ones stay empty on purpose. A dashed line is around marks that are not used yet.
+- A field that you change to another one gets a blue dot. The app remembers which field it was, and one click changes it back.
+- Search in long lists of fields, by name or by what is written in them.
+- Start another list with one button, then choose whether it goes down or to the right.
+- Cells keep their bold words and colours in Set up when you write in them. The files you made were always right.
+
+### New versions
+
+- The message about a new version is smaller, and “Remind me later” puts it away for a day.
+
 ## 0.1.1
 
 ### Excel
