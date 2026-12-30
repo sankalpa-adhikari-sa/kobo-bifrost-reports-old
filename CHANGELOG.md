@@ -1,6 +1,6 @@
 # What is new
 
-## Next version
+## 0.1.1
 
 ### Excel
 
