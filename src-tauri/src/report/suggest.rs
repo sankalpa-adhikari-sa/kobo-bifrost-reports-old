@@ -76,7 +76,7 @@ fn is_drawn(sheet: &SheetView, row: &RowView) -> bool {
 
 /// Headings of a table further down. Names under signatures stand next to each other too, and so
 /// do old entries, so these have lines and look different from the row under them.
-fn is_heading(sheet: &SheetView, row: &RowView) -> bool {
+pub(super) fn is_heading(sheet: &SheetView, row: &RowView) -> bool {
     if titles(row).count() < 2 || filled(row).any(|c| is_number(&c.text)) || is_total(row) || !is_drawn(sheet, row) {
         return false;
     }

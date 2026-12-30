@@ -1,4 +1,4 @@
-// Before a Word file is made: what only a person knows, such as what was found and decided.
+// Before a file is made: what only a person knows, such as what was found and decided.
 import * as stylex from "@stylexjs/stylex"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
@@ -28,8 +28,9 @@ import { useCatalog } from "./design/frame"
 import { useDesignHistory } from "./design/history"
 import { FilterValue, filterName, needsValue } from "./design/rules"
 import { DraftContext } from "./draft"
-import { AskField, AskFields, isOpen } from "./write-fields"
+import { AskField, AskFields, isOpen, writeStyles } from "./write-fields"
 import { Files } from "./write-files"
+import { WriteSheet } from "./write-sheet"
 
 const route = getRouteApi("/reports/$id/write")
 
@@ -49,7 +50,7 @@ export function WritePage() {
       </Page>
     )
   }
-  return <Loaded key={id} report={report.data} form={form.data} />
+  return report.data.word ? <Loaded key={id} report={report.data} form={form.data} /> : <WriteSheet key={id} report={report.data} />
 }
 
 /** Every visit gets the new submissions once. */
@@ -149,7 +150,7 @@ function Loaded({ report, form }: { report: Report; form: FormDetail }) {
               />
             </Field>
           ))}
-          {settable.length === 0 && <p {...stylex.props(styles.quiet)}>{filters.length > 0 ? "Those that match the conditions of the report." : "All submissions are used."}</p>}
+          {settable.length === 0 && <p {...stylex.props(writeStyles.quiet)}>{filters.length > 0 ? "Those that match the conditions of the report." : "All submissions are used."}</p>}
         </AskFields>
         {data?.used === 0 && (
           <div {...stylex.props(styles.inside)}>
@@ -186,8 +187,8 @@ function Loaded({ report, form }: { report: Report; form: FormDetail }) {
       </DraftContext>
 
       {data && (
-        <div {...stylex.props(styles.end)}>
-          <p {...stylex.props(styles.quiet)}>{open > 0 ? `${plural(open, "field")} ${open === 1 ? "is" : "are"} empty. They stay marked in the file, so you can also finish it in Word.` : "Everything is written. It is kept for the next time."}</p>
+        <div {...stylex.props(writeStyles.end)}>
+          <p {...stylex.props(writeStyles.quiet)}>{open > 0 ? `${plural(open, "field")} ${open === 1 ? "is" : "are"} empty. They stay marked in the file, so you can also finish it in Word.` : "Everything is written. It is kept for the next time."}</p>
           <Button variant="primary" size="lg" icon={FileText} disabled={data.used === 0 || making === 0} onClick={() => void create()}>
             {files.length > 1 ? `Create ${plural(making, "Word file")}` : "Create Word file"}
           </Button>
@@ -217,25 +218,6 @@ function grouped(asks: readonly Ask[]): Group[] {
 
 const styles = stylex.create({
   inside: { paddingInline: space[4], paddingBottom: space[4] },
-  quiet: { fontSize: font.ui, lineHeight: 1.5, color: colors.mutedForeground },
   about: { borderTopWidth: { default: 1, ":first-child": 0 }, borderTopStyle: "solid", borderTopColor: colors.border },
   aboutTitle: { paddingInline: space[4], paddingTop: space[4], fontSize: font.sm, fontWeight: 600 },
-  end: {
-    position: "sticky",
-    bottom: 0,
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space[3],
-    marginTop: "auto",
-    marginInline: -32,
-    marginBottom: -40,
-    paddingInline: space[8],
-    paddingBlock: space[3.5],
-    borderTopWidth: 1,
-    borderTopStyle: "solid",
-    borderTopColor: colors.border,
-    backgroundColor: colors.background,
-  },
 })

@@ -17,4 +17,8 @@ ready: boolean,
 /**
  * Every submission gets its own file: it is one of a person's documents.
  */
-perPerson: boolean, };
+perPerson: boolean, 
+/**
+ * People write something into its files themselves, so they are asked before one is made.
+ */
+asks: boolean, };

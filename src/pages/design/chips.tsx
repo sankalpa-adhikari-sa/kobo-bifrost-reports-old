@@ -13,6 +13,7 @@ import { useDrag } from "./drag"
 
 export function partName(part: Part, catalog: Catalog): string {
   if (part.kind === "text") return part.text
+  if (part.kind === "blank") return part.name
   if (part.kind === "auto") return autoNames[part.what].label
   if (part.kind === "sum") return part.formula ? `${part.formula}${isInWords(part.format.writeAs) ? " in words" : ""}` : "Calculation"
   return catalog.byKey.get(part.key)?.label ?? readableName(part.key.split("/").at(-1) ?? part.key)
@@ -26,7 +27,7 @@ export function CellChips({ cell, content, catalog, zoom }: { cell: string; cont
       {content.parts.map((p, i) => {
         const missing = p.kind === "field" && !catalog.byKey.has(p.key)
         return (
-          <span key={`${i}-${names[i]}`} {...stylex.props(p.kind === "text" ? styles.text : styles.chip, missing && styles.missing)}>
+          <span key={`${i}-${names[i]}`} {...stylex.props(p.kind === "text" ? styles.text : styles.chip, p.kind === "blank" && styles.field, missing && styles.missing)}>
             {names[i]}
           </span>
         )
@@ -58,6 +59,8 @@ const styles = stylex.create({
   },
   dragging: { opacity: 0.4 },
   chip: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", paddingInline: 6, borderRadius: radius.full, backgroundColor: "#1f7a45", color: "white", fontWeight: 500 },
+  /** Someone writes it, as the blanks of a Word file that are asked for. */
+  field: { backgroundColor: "#fdf0cf", color: "#7a4a00", boxShadow: "inset 0 0 0 1px #e3b95c" },
   missing: { backgroundColor: "#b3261e", textDecoration: "line-through" },
   text: { flexShrink: 0, maxWidth: "60%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "pre", color: "#333" },
 })

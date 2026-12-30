@@ -21,13 +21,13 @@ import type { Layout } from "@/lib/bindings/Layout"
 import type { Part } from "@/lib/bindings/Part"
 import type { Preview } from "@/lib/bindings/Preview"
 import type { Report } from "@/lib/bindings/Report"
-import { addColumn, around, changeSheet, columnZone, drop, landing, listAcross, listAt, listTitle, listWith, moveCell, placeOf, removeColumn, rowZone, setCell, setList, setParts, sheetIn, startList as startIn, whereUsed, zoneOf } from "@/lib/design"
+import { addColumn, around, columnZone, drop, hasOnlyFields, landing, listAcross, listAt, listTitle, listWith, moveCell, placeOf, removeColumn, rowZone, setCell, setList, setParts, sheetIn, startList as startIn, whereUsed, withSuggested, zoneOf } from "@/lib/design"
 import { capital, cellName, columnName, parseCell } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { AskClaude } from "./ask-claude"
 import { CellPanel } from "./cell-panel"
-import { CellChips, ListMark } from "./chips"
+import { CellChips, ListMark, partName } from "./chips"
 import { type Editor, EditorContext, SheetContext, type SheetEditor, useEditor, useSheet } from "./context"
 import { isDragged } from "./drag"
 import { FilePanel } from "./file-panel"
@@ -114,7 +114,7 @@ function SheetDesigner({ report, form }: { report: Report; form: FormDetail }) {
   /** Puts something into a cell, then writes it the way the old entries there are written. */
   const place = (part: Part, at: Place) => {
     if (!view) return
-    const done = drop(design, view, tables, at, part)
+    const done = drop(design, view, tables, at, part, partName(part, catalog))
     let next = done.design
     const target = parseCell(done.cell)
     const { lists } = sheetIn(next, view.name)
@@ -321,13 +321,14 @@ function SheetNote() {
       </div>
     )
   }
-  if (Object.keys(sheet.cells).length > 0) return null
+  if (Object.values(sheet.cells).some((c) => !hasOnlyFields(c))) return null
+  const onlyFields = Object.keys(sheet.cells).length > 0
   const guess = async () => {
     setAsking(true)
     try {
       const found = await api.suggestSheet(report.info.id, view.name)
       if (Object.keys(found.cells).length === 0) toast.done("No column was recognised", { description: "Drag the questions onto the cells where their answers go." })
-      else change((d) => changeSheet(d, view.name, (s) => ({ ...found, added: s.added })))
+      else change((d) => withSuggested(d, found))
     } catch (e) {
       toast.problem(e)
     } finally {
@@ -336,7 +337,7 @@ function SheetNote() {
   }
   return (
     <div {...stylex.props(styles.note)}>
-      This sheet stays as it is in your file. To fill it, drag questions onto its cells, or
+      {onlyFields ? "Only the fields you write yourself are filled in on this sheet. For answers, drag questions onto its cells, or" : "This sheet stays as it is in your file. To fill it, drag questions onto its cells, or"}
       <Button size="sm" icon={WandSparkles} pending={asking} onClick={() => void guess()}>
         Fill in what the app recognises
       </Button>

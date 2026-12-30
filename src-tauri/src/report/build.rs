@@ -14,7 +14,7 @@ use super::model::{
     Auto, CellContent, Choice, Design, Filter, FilterOp, Format, ListDesign, Part, Pick, SheetDesign, Sort, Split, Spot,
 };
 use super::values::{
-    self, Record, Written, as_amount, compare, plain_number, split_link, together, write_answer, write_date,
+    self, Record, Written, as_amount, compare, plain_number, split_link, together, typed, write_answer, write_date,
 };
 use super::word;
 use crate::bs_date::to_ascii_digits;
@@ -162,7 +162,24 @@ pub fn build(source: &Source, mut each: impl FnMut(Built, usize) -> Result<bool>
     if !calculated {
         outcome.warnings.push("Some formulas are calculated when you open the file in Excel.".into());
     }
+    outcome.warnings.extend(open_blanks(source.design, parts.len() > 1));
     Ok(outcome)
+}
+
+/// Says which fields nobody wrote into, when there are any.
+fn open_blanks(design: &Design, several: bool) -> Option<String> {
+    let open: Vec<&str> = design.blank_names().into_iter().filter(|n| design.blanks.said(n).is_none()).collect();
+    let files = if several { "the files" } else { "the file" };
+    Some(match open.as_slice() {
+        [] => return None,
+        [one] => format!("“{one}” is not written yet. It is still marked in {files}, for you to finish in Excel."),
+        [first, more @ ..] => {
+            let more = if more.len() == 1 { format!("“{}”", more[0]) } else { format!("{} more", more.len()) };
+            format!(
+                "“{first}” and {more} are not written yet. They are still marked in {files}, for you to finish in Excel."
+            )
+        }
+    })
 }
 
 /// What a report writes: every question with the ways it is written.
@@ -285,7 +302,8 @@ impl<'a> Context<'a> {
             return records.iter().filter(|r| self.passes(r, &word.filters)).collect();
         }
         let wants = |s: &SheetDesign, r| s.lists.is_empty() || s.lists.iter().any(|l| self.passes(r, &l.filters));
-        records.iter().filter(|r| design.sheets.is_empty() || design.sheets.iter().any(|s| wants(s, r))).collect()
+        let sheets: Vec<&SheetDesign> = design.sheets.iter().filter(|s| s.is_about_submissions()).collect();
+        records.iter().filter(|r| sheets.is_empty() || sheets.iter().any(|s| wants(s, r))).collect()
     }
 
     pub(super) fn written(&self) -> Vec<(&'a str, Vec<&'a Format>)> {
@@ -588,9 +606,10 @@ impl<'a> Context<'a> {
                         written.into_text(digits)
                     })
                     .collect();
-                // Only the words around missing answers would be left: leave the cell empty.
+                // Only the words around missing answers would be left: leave the cell empty. Around a
+                // field that someone left empty they stay, as "Signed by:" does.
                 let answered = parts.iter().zip(&texts).any(|(p, t)| !matches!(p, Part::Text { .. }) && !t.is_empty());
-                let has_answers = parts.iter().any(|p| !matches!(p, Part::Text { .. }));
+                let has_answers = parts.iter().any(|p| !matches!(p, Part::Text { .. } | Part::Blank { .. }));
                 if has_answers && !answered {
                     return CellOut::default();
                 }
@@ -653,6 +672,15 @@ impl<'a> Context<'a> {
             }
             // Blanks of a Word file, which knows them (report/word.rs).
             Part::Sum { .. } => (Written::Nothing, Default::default()),
+            Part::Blank { name } => {
+                let blanks = &self.source.design.blanks;
+                let written = match blanks.said(name) {
+                    Some(text) => typed(&text.replace("\r\n", "\n")),
+                    // It stays marked, so it can be found and finished in Excel.
+                    None => Written::Text(format!("{}{name}{}", blanks.marks.0, blanks.marks.1)),
+                };
+                (written, Default::default())
+            }
             Part::Auto { what, format } => {
                 let number = |n: usize| Written::Number(n as f64);
                 let written = match what {
@@ -762,6 +790,8 @@ impl<'a> Context<'a> {
             .design
             .file_name
             .iter()
+            // A name of a field is no name for a file.
+            .filter(|p| !matches!(p, Part::Blank { name } if self.source.design.blanks.said(name).is_none()))
             .map(|p| {
                 let (written, digits) = self.part(p, &scope);
                 written.into_text(digits)

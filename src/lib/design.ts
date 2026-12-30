@@ -18,7 +18,7 @@ import type { Split } from "./bindings/Split"
 import type { WordDesign } from "./bindings/WordDesign"
 import type { WordView } from "./bindings/WordView"
 import type { WriteAs } from "./bindings/WriteAs"
-import { cellName, columnName, parseCell } from "./format"
+import { cellName, columnName, parseCell, plural } from "./format"
 import type { Question } from "./questions"
 
 export const plainFormat: Format = {
@@ -65,6 +65,9 @@ export const sumPart = (formula: string, format: Partial<Format> = {}): Part => 
   formula,
   format: { ...plainFormat, writeAs: "money", ...format },
 })
+
+/** A field of an Excel file: what someone writes under this name. */
+export const blankPart = (name: string): Part => ({ kind: "blank", name })
 
 export const isInWords = (writeAs: WriteAs) => writeAs === "words" || writeAs === "wordsEnglish"
 
@@ -169,8 +172,8 @@ export function tableOf(lists: readonly ListDesign[], tables: readonly Layout[],
 /** The tables that no list fills yet. */
 export function openTables({ lists, cells }: SheetDesign, tables: readonly Layout[]): Layout[] {
   const taken = new Set(lists.map((l) => tableOf(lists, tables, l)))
-  // Someone who filled single cells of it does not want a list there.
-  const single = Object.keys(cells).map((c) => parseCell(c).row)
+  // Someone who filled single cells of it does not want a list there. Fields were found by the app.
+  const single = Object.keys(cells).flatMap((c) => (hasOnlyFields(cells[c]) ? [] : [parseCell(c).row]))
   return tables.filter((t) => !taken.has(t) && isFree(lists, t.row, t.lastRow) && !single.some((row) => row >= t.row && row <= t.lastRow))
 }
 
@@ -236,7 +239,27 @@ export function cellAt(view: SheetView, row: number, col: number) {
 
 /** One more list, with what goes into its columns. What is set up already stays. */
 export const addList = (design: Design, sheet: string, list: ListDesign, cells: SheetDesign["cells"] = {}): Design =>
-  changeSheet(design, sheet, (s) => ({ ...s, lists: withList(s.lists, list), cells: { ...cells, ...s.cells } }))
+  changeSheet(design, sheet, (s) => {
+    const next = { ...s, lists: withList(s.lists, list) }
+    return { ...next, cells: { ...cells, ...cellsWithin(s, next.lists) } }
+  })
+
+/**
+ * The cells of a sheet once it has these lists. A new list writes its entries over the fields that were
+ * found in its rows; what someone put there stays.
+ */
+function cellsWithin({ lists, cells }: SheetDesign, next: readonly ListDesign[]): SheetDesign["cells"] {
+  const added = next.filter((l) => !lists.includes(l))
+  const inEntry = (cell: string) => {
+    const { row, col } = parseCell(cell)
+    return ["list", "old"].includes(zoneOf(added, row, col))
+  }
+  return Object.fromEntries(Object.entries(cells).filter(([cell, content]) => !(hasOnlyFields(content) && inEntry(cell))))
+}
+
+/** What the app recognised on a sheet, with the fields that are there. */
+export const withSuggested = (design: Design, found: SheetDesign): Design =>
+  changeSheet(design, found.name, (s) => ({ ...found, added: s.added, cells: { ...cellsWithin(s, found.lists), ...found.cells } }))
 
 const withList = (lists: readonly ListDesign[], list: ListDesign) => [...lists, list].toSorted((a, b) => a.row - b.row)
 
@@ -300,15 +323,22 @@ export function keptText(text: string): string {
   return /[:：ः]$/u.test(kept) || (kept !== text.trimEnd() && kept !== "") ? `${kept} ` : ""
 }
 
-/** Puts one thing into a cell, replacing what was mapped there. */
-export function drop(design: Design, view: SheetView, tables: readonly Layout[], at: { row: number; col: number }, part: Part) {
+/**
+ * Puts one thing into a cell, replacing what was mapped there. In a cell with fields it takes the place of one:
+ * the one with this name, or the first.
+ */
+export function drop(design: Design, view: SheetView, tables: readonly Layout[], at: { row: number; col: number }, part: Part, name = "") {
   const sheet = sheetIn(design, view.name)
   const { lists, cell } = landing(sheet, view, tables, at.row, at.col)
   const { row, col } = parseCell(cell)
   const there = cellAt(view, row, col)
+  const cells = cellsWithin(sheet, lists)
+  const now = cells[cell]?.parts ?? []
+  const fields = now.filter((p) => p.kind === "blank")
+  const field = fields.find((p) => isAlike(p.name, name)) ?? fields[0]
   const kept = zoneOf(lists, row, col) === "fixed" && there && !there.formula ? keptText(there.text) : ""
-  const parts = kept ? [textPart(kept), part] : [part]
-  const next = changeSheet(design, view.name, (s) => ({ ...s, lists, cells: { ...s.cells, [cell]: { ...s.cells[cell], parts } } }))
+  const parts = field ? now.map((p) => (p === field ? part : p)) : kept ? [textPart(kept), part] : [part]
+  const next = changeSheet(design, view.name, (s) => ({ ...s, lists, cells: { ...cells, [cell]: { ...cells[cell], parts } } }))
   return { design: next, cell }
 }
 
@@ -318,7 +348,7 @@ export function moveCell(design: Design, view: SheetView, tables: readonly Layou
   const { lists, cell } = landing(sheet, view, tables, at.row, at.col)
   const content = sheet.cells[from]
   if (!content || cell === from) return { design, cell: from }
-  const { [from]: _, [cell]: replaced, ...others } = sheet.cells
+  const { [from]: _, [cell]: replaced, ...others } = { ...cellsWithin(sheet, lists), [from]: content }
   const cells = { ...others, [cell]: content, ...(replaced ? { [from]: replaced } : {}) }
   return { design: changeSheet(design, view.name, (s) => ({ ...s, lists, cells })), cell }
 }
@@ -454,7 +484,7 @@ export function setGroup(design: Design, view: SheetView, tables: readonly Layou
   const headRow = table?.headRow && table.headRow < row ? table.headRow : null
   const next = setList(design, view.name, row, { group: { by, headRow, footRow: null } })
   const written = view.rows.find((r) => r.row === headRow)?.cells.find((c) => c.text.trim() && !c.formula)
-  if (!headRow || !written || Object.keys(cells).some((c) => parseCell(c).row === headRow)) return next
+  if (!headRow || !written || Object.keys(cells).some((c) => parseCell(c).row === headRow && !hasOnlyFields(cells[c]))) return next
   // "A farmer" begins with a word, "A. Farmers" with a letter.
   const [, open, letter, close] = /^(\s*\(?)([\u0915-\u0939]|[A-Z](?=[).:-]))(\)?[\s.:)-]*)/u.exec(written.text) ?? []
   // A letter on its own, not the first one of a word.
@@ -467,6 +497,183 @@ export function titleBeside(view: SheetView, row: number, col: number): string {
   const covering = view.rows.filter((r) => r.row <= row).flatMap((r) => r.cells.filter((c) => row < r.row + (c.span?.[1] ?? 1) && c.col + (c.span?.[0] ?? 1) <= col))
   const words = covering.filter((c) => /\p{L}/u.test(c.text)).toSorted((a, b) => a.col - b.col)
   return words.at(-1)?.text.trim().replace(/\s+/g, " ") ?? ""
+}
+
+// ---- Fields that people write into in an Excel file. They are found on the Rust side (src-tauri/src/report/blanks.rs). ----
+
+export const isField = (part: Part) => part.kind === "blank"
+
+/** Words with a field between them, and nothing of the submissions. */
+export const hasOnlyFields = (content: CellContent | undefined): boolean => !!content && content.parts.some(isField) && content.parts.every((p) => isField(p) || p.kind === "text")
+
+const letters = (text: string) => text.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "")
+const isAlike = (a: string, b: string) => letters(a) !== "" && letters(a) === letters(b)
+
+export type FieldPlace = { sheet: string; cell: string }
+export type SheetField = {
+  name: string
+  /** Its cells, each once; none when only the file's name has it. */
+  places: FieldPlace[]
+  /** The words around it in the first of them. */
+  before: string
+  after: string
+}
+
+/** The fields of a design in the order of the file. All with one name are one: they have the same text. */
+export function sheetFields({ sheets, fileName }: Design, order: readonly string[] = []): SheetField[] {
+  const found = new Map<string, SheetField>()
+  const add = (parts: readonly Part[], place?: FieldPlace) => {
+    const words = (some: readonly Part[]) => some.map((p) => (p.kind === "text" ? p.text : "…")).join("")
+    parts.forEach((p, i) => {
+      if (p.kind !== "blank") return
+      const field = found.get(p.name)
+      if (!field) found.set(p.name, { name: p.name, places: place ? [place] : [], before: words(parts.slice(0, i)), after: words(parts.slice(i + 1)) })
+      else if (place && !field.places.some((x) => x.sheet === place.sheet && x.cell === place.cell)) field.places.push(place)
+    })
+  }
+  const at = (name: string) => (order.includes(name) ? order.indexOf(name) : order.length)
+  for (const s of sheets.toSorted((a, b) => at(a.name) - at(b.name))) {
+    for (const cell of Object.keys(s.cells).toSorted(byPlace)) add(s.cells[cell]?.parts ?? [], { sheet: s.name, cell })
+  }
+  add(fileName)
+  return [...found.values()]
+}
+
+const isLeft = ({ blanks }: Design, name: string) => blanks.without.includes(name)
+
+/** Nobody wrote into it yet, nor said that it stays empty. */
+export const isUnwritten = (design: Design, name: string) => !design.blanks.written[name]?.trim() && !isLeft(design, name)
+
+/** Writes a field. In all its cells it is the same. */
+export const writeField = (design: Design, name: string, text: string): Design => ({ ...design, blanks: { ...design.blanks, written: { ...design.blanks.written, [name]: text } } })
+
+/** Leaves a field empty in the file, or not. What was written into it is kept. */
+export function leaveField(design: Design, name: string, on: boolean): Design {
+  const others = design.blanks.without.filter((n) => n !== name)
+  return { ...design, blanks: { ...design.blanks, without: on ? [...others, name] : others } }
+}
+
+/** Where a field is given another name: in one cell, in the name of the file or everywhere. */
+export type Where = FieldPlace | "fileName" | "everywhere"
+
+/** Another name for a field. When others have that name already, it gets their text, unless they have none. */
+export function renameField(design: Design, from: string, to: string, where: Where = "everywhere"): Design {
+  const known = new Set(sheetFields(design).map((f) => f.name))
+  if (!to || to === from || !known.has(from)) return design
+  const here = (sheet: string, cell: string) => where === "everywhere" || (where !== "fileName" && where.sheet === sheet && where.cell === cell)
+  const parts = (list: Part[]) => (list.some((p) => p.kind === "blank" && p.name === from) ? list.map((p) => (p.kind === "blank" && p.name === from ? blankPart(to) : p)) : list)
+  const { written, without } = design.blanks
+  const next: Design = {
+    ...design,
+    fileName: where === "everywhere" || where === "fileName" ? parts(design.fileName) : design.fileName,
+    sheets: design.sheets.map((s) => ({ ...s, cells: Object.fromEntries(Object.entries(s.cells).map(([cell, c]) => [cell, c && here(s.name, cell) ? { ...c, parts: parts(c.parts) } : c])) })),
+    blanks: {
+      ...design.blanks,
+      written: { ...written, ...(!written[to]?.trim() && written[from] ? { [to]: written[from] } : {}) },
+      without: !known.has(to) && without.includes(from) ? [...without, to] : without,
+    },
+  }
+  return sheetFields(next).some((f) => f.name === from) ? next : forgetField(next, from)
+}
+
+/** What was written into a field that is no longer there. */
+function forgetField(design: Design, name: string): Design {
+  const { [name]: _, ...written } = design.blanks.written
+  return { ...design, blanks: { ...design.blanks, written, without: design.blanks.without.filter((n) => n !== name) } }
+}
+
+/** Something in brackets that nobody has to write, such as a remark: the file keeps it as it is. */
+export function noField(design: Design, name: string): Design {
+  const [open, close] = design.blanks.marks
+  const parts = (list: Part[]) => (list.some((p) => p.kind === "blank" && p.name === name) ? list.map((p) => (p.kind === "blank" && p.name === name ? textPart(`${open}${name}${close}`) : p)) : list)
+  const cells = (s: SheetDesign) =>
+    Object.fromEntries(
+      Object.entries(s.cells).flatMap(([cell, c]) => {
+        const next = c && { ...c, parts: parts(c.parts) }
+        // Without anything to fill in, the cell stays as it is in the file.
+        return c && hasOnlyFields(c) && next?.parts.every((p) => p.kind === "text") ? [] : [[cell, next] as const]
+      }),
+    )
+  return forgetField({ ...design, sheets: design.sheets.map((s) => ({ ...s, cells: cells(s) })), fileName: design.fileName.filter((p) => !(p.kind === "blank" && p.name === name)) }, name)
+}
+
+/** Gives every cell of a field one of its own, with the text it has now: three people who sign are not the same one. */
+export function splitField(design: Design, views: readonly SheetView[], name: string): Design {
+  const places = sheetFields(design, views.map((v) => v.name)).find((f) => f.name === name)?.places ?? []
+  if (places.length < 2) return design
+  const titles = places.map(({ sheet, cell }) => {
+    const view = views.find((v) => v.name === sheet)
+    return view ? titleOf(design, view, cell) : ""
+  })
+  let next = design
+  places.forEach((place, i) => {
+    const title = titles[i]
+    const wanted = title && titles.filter((t) => t === title).length === 1 ? `${name} – ${title}` : `${name} ${i + 1}`
+    const own = freeName(next, wanted)
+    // The text moves with the last one, so all have it.
+    next = renameField(next, name, own, place)
+    if (i === 0) next = renameField(next, name, own, "fileName")
+  })
+  return next
+}
+
+/** A name that no field has yet. */
+export function freeName(design: Design, wanted: string): string {
+  const taken = new Set(sheetFields(design).map((f) => f.name))
+  const name = wanted.trim() || "Field"
+  for (let n = 1; ; n++) {
+    const next = n === 1 ? name : `${name} ${n}`
+    if (!taken.has(next)) return next
+  }
+}
+
+/** The words that say what a cell is for: right before it in its row, or above it. */
+export function titleOf(design: Design, view: SheetView, cell: string): string {
+  const sheet = sheetIn(design, view.name)
+  const { row, col } = parseCell(cell)
+  const cells = view.rows.filter((r) => r.row <= row && r.row >= row - TITLE_ROWS).flatMap((r) => r.cells.map((c) => ({ ...c, row: r.row, last: c.col + (c.span?.[0] ?? 1) - 1 })))
+  const words = cells.filter((c) => /\p{L}/u.test(c.text) && !c.formula && !sheet.cells[cellName(c.row, c.col)] && !hasMarks(c.text, design.blanks.marks))
+  // Beside an entry of a list is another answer.
+  const before = zoneOf(sheet.lists, row, col) === "fixed" && words.find((c) => c.row === row && c.last === col - 1)
+  // A line over most of the sheet is about all of it.
+  const above = words.filter((c) => c.row < row && c.col <= col && c.last >= col && (c.last - c.col + 1) * 2 <= view.columns.length).at(-1)
+  return ((before || above)?.text ?? "").trim().replace(/\s+/g, " ").replace(/[\s:：ः.…_-]+$/u, "")
+}
+
+/**
+ * Makes a field of a cell that has none in the file. "Place: Town" becomes "Place: " and a field named Place
+ * that has "Town" in it already; any other text can be written anew as a whole.
+ */
+export function makeField(design: Design, view: SheetView, cell: string): Design {
+  const sheet = sheetIn(design, view.name)
+  const parts = sheet.cells[cell]?.parts ?? []
+  const { row, col } = parseCell(cell)
+  const there = cellAt(view, row, col)
+  const title = titleOf(design, view, cell)
+  if (parts.length > 0 || zoneOf(sheet.lists, row, col) !== "fixed" || !there || there.formula || !there.text.trim()) {
+    const spaced = parts.length > 0 && parts.at(-1)?.kind !== "text" ? [...parts, textPart(" ")] : parts
+    return setParts(design, view.name, cell, [...spaced, blankPart(freeName(design, title || `Cell ${cell}`))])
+  }
+  const [, label = "", colon = "", value = ""] = /^([^:：]*\p{L}[^:：]*)([:：]\s*|ः\s+)(.*)$/su.exec(there.text) ?? []
+  const name = freeName(design, label.trim().replace(/\s+/g, " ") || title || `Cell ${cell}`)
+  const next = setParts(design, view.name, cell, label ? [textPart(`${label}${colon.trimEnd()} `), blankPart(name)] : [blankPart(name)])
+  // "Date: ........" has nothing in it yet.
+  const text = (label ? value : there.text).replace(/^[\s.…_-]+$/u, "").trim()
+  return text ? writeField(next, name, text) : next
+}
+
+/** Whether a text of the file has a field in it, going by these marks. */
+export function hasMarks(text: string, [open, close]: readonly [string, string]): boolean {
+  const from = open ? text.indexOf(open) : -1
+  const to = from < 0 || !close ? -1 : text.indexOf(close, from + open.length)
+  return to > 0 && /\p{L}/u.test(text.slice(from + open.length, to))
+}
+
+/** "A3", "A3, B4 and “Costs” C5": the cells of a field. The sheet is said when it is another one than the first. */
+export function placesText(places: readonly FieldPlace[]): string {
+  const names = places.map(({ sheet, cell }) => (sheet === places[0]?.sheet ? cell : `“${sheet}” ${cell}`))
+  if (names.length > 5) return `${names.slice(0, 4).join(", ")} and ${plural(names.length - 4, "more cell")}`
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
 }
 
 export function keysIn(parts: readonly Part[]): string[] {
@@ -659,7 +866,7 @@ export function dropInBlank(design: Design, view: WordView, blank: BlankView, pa
   }
   const one = isOne(view, wordOf(next), blank)
   const format = question ? blankFormat(view, blank, question, one) : usualFormat(view, part.kind)
-  const written = part.kind === "text" ? part : { ...part, format: { ...part.format, ...format } }
+  const written = part.kind === "text" || part.kind === "blank" ? part : { ...part, format: { ...part.format, ...format } }
   return { design: setBlank(next, blank.id, [written]), repeated }
 }
 

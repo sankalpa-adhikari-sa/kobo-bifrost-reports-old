@@ -22,6 +22,38 @@ pub struct Design {
     pub links: Vec<Link>,
     /// For a Word file, which has no sheets.
     pub word: Option<WordDesign>,
+    /// For an Excel file: what people write into it themselves.
+    pub blanks: SheetBlanks,
+}
+
+/// The fields of an Excel file that people write into, `[place]` in its cells. Which cells have
+/// one is in their `Part::Blank` (report/blanks.rs finds them).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct SheetBlanks {
+    /// What stands before and after the name of a field in the file.
+    pub marks: (String, String),
+    /// By the field's name, so all with the same one say the same. Kept for the next file.
+    pub written: BTreeMap<String, String>,
+    /// Names of fields that are left empty on purpose.
+    pub without: Vec<String>,
+}
+
+impl Default for SheetBlanks {
+    fn default() -> Self {
+        Self { marks: ("[".into(), "]".into()), written: BTreeMap::new(), without: vec![] }
+    }
+}
+
+impl SheetBlanks {
+    /// What goes into the file for a field. None while nobody said it.
+    pub fn said(&self, name: &str) -> Option<&str> {
+        if self.without.iter().any(|n| n == name) {
+            return Some("");
+        }
+        self.written.get(name).map(|t| t.trim()).filter(|t| !t.is_empty())
+    }
 }
 
 /// What goes into the blanks of a Word template (docx/template.rs finds them). A blank that is not
@@ -268,6 +300,15 @@ impl CellContent {
     pub fn shows_photo(&self) -> bool {
         matches!(self.parts.as_slice(), [Part::Field { format, .. }] if format.photo)
     }
+
+    /// Whether it says something about submissions, and not the same whichever there are.
+    fn is_about_submissions(&self) -> bool {
+        self.parts.iter().any(|p| match p {
+            Part::Field { .. } | Part::Sum { .. } => true,
+            Part::Auto { what, .. } => *what != Auto::Today,
+            Part::Text { .. } | Part::Blank { .. } => false,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -292,6 +333,10 @@ pub enum Part {
         formula: String,
         #[serde(default)]
         format: Format,
+    },
+    /// A field of an Excel file: what `SheetBlanks::written` has for this name.
+    Blank {
+        name: String,
     },
 }
 
@@ -472,6 +517,12 @@ impl SheetDesign {
         lists.sort_by_key(|l| l.row);
         lists
     }
+
+    /// Whether it matters to it which submissions there are. A cover page with a place and a date
+    /// takes them as they come.
+    pub fn is_about_submissions(&self) -> bool {
+        !self.lists.is_empty() || self.cells.values().any(CellContent::is_about_submissions)
+    }
 }
 
 /// What a cell of the template is to a list.
@@ -543,6 +594,22 @@ impl Design {
     /// Cells or blanks that get something by themselves.
     pub fn filled(&self) -> usize {
         self.contents().count()
+    }
+
+    /// The names of the fields people write into an Excel file, each once, as they come in it.
+    pub fn blank_names(&self) -> Vec<&str> {
+        let mut cells: Vec<_> =
+            self.sheets.iter().enumerate().flat_map(|(i, s)| s.cells.iter().map(move |c| (i, c))).collect();
+        cells.sort_by_key(|(sheet, (address, _))| (*sheet, CellRef::parse(address).map(|at| (at.row, at.col))));
+        let mut names: Vec<&str> = Vec::new();
+        for part in cells.into_iter().flat_map(|(_, (_, c))| &c.parts).chain(&self.file_name) {
+            if let Part::Blank { name } = part
+                && !names.contains(&name.as_str())
+            {
+                names.push(name);
+            }
+        }
+        names
     }
 
     /// The conditions, orders and "newest only" of its lists.

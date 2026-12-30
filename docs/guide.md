@@ -32,6 +32,27 @@ How to do things in Kobo Excel Builder. For what it is, see the [first page](../
 | Nepali dates and digits, amounts as 1,49,589.00, and land in kattha or ropani | **Dates and amounts** in **Settings**. It is on by itself when the clock of the computer is set to Nepal |
 | All reports on a new computer, or safe if this one breaks | **Save a backup** and **Open a backup** in **Settings** |
 
+## Fields you write yourself in an Excel file
+
+Some of what is in the file is not in the form, such as the place, the day or who signs. In the Excel file, put its name in square brackets where it goes, such as `Place: [place]`. The app finds these fields when you make the report, and asks for them before it makes a file. What you wrote is still there the next time.
+
+- Fields with the same name have the same text, on all sheets. Write it once.
+- A field you leave empty stays marked in the file, so you can also finish it in Excel.
+- Other marks work too: `{place}`, `{{place}}`, `«place»`, `<place>`, or your own.
+- Any other cell can be a field as well, without marks in the file. Your own file is not changed.
+- The fields in the row of a list show what goes into its columns. Those get answers, so the app does not ask for them.
+
+| You want | Where |
+| --- | --- |
+| The same text in fields with different names | **⋯** beside the field, then **Same text as** |
+| Another text in each cell of a field, such as three people who sign | **⋯**, then **Write each cell on its own** |
+| Nothing in the file for a field | **⋯**, then **Leave it empty in the file** |
+| To write a cell that has no marks | **Set up**, click the cell, then **Field** |
+| An answer of the form in the place of a field | **Set up**, then drag the question onto the cell |
+| Other marks, or fields in a report you made before the app had them | **Set up**, then **Find them in the file** in **File** |
+
+When a report makes several files, a field is the same in all of them. For what is different in each, use an answer.
+
 ## Word files
 
 In the Word file, put everything that changes in square brackets, such as `[Applicant's name]`. Save it as `.docx` or `.dotx`.
@@ -88,10 +109,10 @@ Anthropic keeps this for up to 30 days, and by default does not train its models
 - Your token is kept in the password store of your computer. If there is none, it is in a file that only your user account can read, and Settings says so.
 - Downloaded submissions stay on your computer, except for what you send to Claude, so you can also make files without internet. **Disconnect** in Settings removes them, the photos, your corrections, what you wrote for documents and the token. Save a backup first if you want to keep the corrections and texts.
 - Automatic files are made while the app is running. **Keep working when the window is closed** starts it with the computer and leaves it running, with an icon by the clock. If it was not running at the time, the file is made when it starts.
-- A shared report holds the setup and your Excel or Word file as it is, with anything already written in it. It holds no submissions and no token.
+- A shared report holds the setup and your Excel or Word file as it is, with anything already written in it. It holds no submissions, no token and nothing you wrote into its fields.
 - A backup holds all reports with their files, your corrections and what you wrote for documents, so it can hold answers about people. It holds no token, no photos and no other submissions.
 - Photos are made smaller to keep the files small, and the place where they were taken is removed from them. When a photo has not arrived in KoboToolbox yet, its file name is written instead.
-- Excel files must be `.xlsx` or `.xlsm`, and Word files `.docx`, `.docm`, `.dotx` or `.dotm`. Open an old `.xls` or `.doc` file and save it in the new format first.
+- Excel files must be `.xlsx`, `.xlsm`, `.xltx` or `.xltm`, and Word files `.docx`, `.docm`, `.dotx` or `.dotm`. Open an old `.xls` or `.doc` file and save it in the new format first.
 
 ## New versions
 

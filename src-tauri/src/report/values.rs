@@ -385,6 +385,11 @@ fn number_or_text(text: String, format: &Format, chosen: bool) -> Written {
     }
 }
 
+/// What someone typed for a cell. As in Excel, what is plainly a number is one.
+pub fn typed(text: &str) -> Written {
+    number_or_text(text.to_owned(), &Format::default(), false)
+}
+
 pub fn plain_number(text: &str) -> Option<f64> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));

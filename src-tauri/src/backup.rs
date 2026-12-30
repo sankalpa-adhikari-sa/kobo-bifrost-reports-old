@@ -14,7 +14,9 @@ use crate::report::model::Design;
 use crate::schedule::Schedule;
 
 /// Raised when an older app could no longer read the file.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
+/// What the first version can still read: reports without fields that people write into.
+const WITHOUT_BLANKS: u32 = 3;
 /// More than anyone's reports: a small file could unpack to more than the memory holds.
 const LARGEST: u64 = 1024 * 1024 * 1024;
 
@@ -71,7 +73,8 @@ impl Backup {
         accepted: Vec<(String, String)>,
         facts: Vec<SavedFact>,
     ) -> Self {
-        Self { format: FORMAT, saved_at, forms, reports, corrections, accepted, facts }
+        let format = if reports.iter().all(|r| r.design.blank_names().is_empty()) { WITHOUT_BLANKS } else { FORMAT };
+        Self { format, saved_at, forms, reports, corrections, accepted, facts }
     }
 
     pub fn pack(&self) -> Result<Vec<u8>> {
@@ -127,5 +130,23 @@ mod tests {
         assert_eq!(Backup::unpack(&backup.pack().unwrap()).unwrap().saved_at, "now");
         backup.format = FORMAT + 1;
         assert!(Backup::unpack(&backup.pack().unwrap()).unwrap_err().to_string().contains("newer"));
+    }
+
+    #[test]
+    fn the_first_version_opens_what_it_can_read() {
+        let of = |design: Design| {
+            let report = SavedReport {
+                name: "x".into(),
+                form_uid: "a".into(),
+                template_name: "x.xlsx".into(),
+                design,
+                schedule: Schedule::default(),
+                template: vec![],
+            };
+            Backup::new("now".into(), vec![], vec![report], vec![], vec![], vec![]).format
+        };
+        assert_eq!(of(Design::default()), WITHOUT_BLANKS);
+        let field = crate::report::model::Part::Blank { name: "place".into() };
+        assert_eq!(of(Design { file_name: vec![field], ..Default::default() }), FORMAT);
     }
 }

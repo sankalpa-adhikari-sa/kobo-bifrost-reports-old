@@ -83,7 +83,7 @@ const view: SheetView = {
 }
 const layout: Layout = { header: [4, 5], row: 6, lastRow: 9, headRow: null }
 const tables = [layout]
-const empty: Design = { sheets: [], language: 0, split: { kind: "oneFile" }, fileName: [], links: [], word: null }
+const empty: Design = { sheets: [], language: 0, split: { kind: "oneFile" }, fileName: [], links: [], word: null, blanks: { marks: ["[", "]"], written: {}, without: [] } }
 
 const is = (key: string, value: string): Filter => ({ key, op: "is", value })
 

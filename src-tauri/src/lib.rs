@@ -114,6 +114,7 @@ pub fn run() {
             commands::rename_report,
             commands::set_schedule,
             commands::replace_template,
+            commands::find_fields,
             commands::duplicate_report,
             commands::share_report,
             commands::open_shared,

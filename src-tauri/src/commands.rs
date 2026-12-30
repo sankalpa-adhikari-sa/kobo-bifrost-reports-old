@@ -174,8 +174,19 @@ pub fn set_schedule(core: App, id: i64, schedule: Schedule) -> Result<()> {
 }
 
 #[tauri::command(async)]
-pub fn replace_template(core: App, id: i64, source: TemplateSource) -> Result<()> {
+pub fn replace_template(core: App, id: i64, source: TemplateSource) -> Result<Design> {
     core.replace_template(id, &source)
+}
+
+#[tauri::command(async)]
+pub fn find_fields(
+    core: App,
+    id: i64,
+    design: Design,
+    marks: (String, String),
+    cell: Option<(String, String)>,
+) -> Result<Design> {
+    core.find_fields(id, design, marks, cell.as_ref().map(|(sheet, cell)| (sheet.as_str(), cell.as_str())))
 }
 
 #[tauri::command]

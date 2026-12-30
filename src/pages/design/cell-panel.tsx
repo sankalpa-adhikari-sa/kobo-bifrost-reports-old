@@ -1,12 +1,15 @@
 import * as stylex from "@stylexjs/stylex"
-import { MousePointerClick } from "lucide-react"
+import { useMutation } from "@tanstack/react-query"
+import { MousePointerClick, PencilLine } from "lucide-react"
 
 import { useNepal } from "@/components/country"
 import { Button } from "@/components/ui/button"
 import { Field, Select } from "@/components/ui/controls"
 import { Notice } from "@/components/ui/feedback"
+import { toast } from "@/components/ui/toast"
+import { api } from "@/lib/api"
 import type { Auto } from "@/lib/bindings/Auto"
-import { cellAt, placeOf, setCell, setParts, titleBeside, zoneOf } from "@/lib/design"
+import { cellAt, hasMarks, makeField, placeOf, renameField, setCell, setParts, sheetIn, titleBeside, zoneOf } from "@/lib/design"
 import { cellName, columnName, parseCell } from "@/lib/format"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
@@ -15,7 +18,7 @@ import { type SheetEditor, useEditor, useSheet } from "./context"
 import { PartsEditor } from "./parts-editor"
 
 export function CellPanel() {
-  const { change } = useEditor()
+  const { change, design } = useEditor()
   const editor = useSheet()
   const nepal = useNepal()
   const { cell, sheet, view, list, table } = editor
@@ -72,6 +75,10 @@ export function CellPanel() {
             many={zone !== "list"}
             autos={autos}
             onChange={(next, tag) => change((d) => setParts(d, sheet.name, cell, next), tag && `${cell}-${tag}`)}
+            fields={{
+              onAdd: () => change((d) => makeField(d, view, cell)),
+              onRename: (from, to) => change((d) => renameField(d, from, to, { sheet: sheet.name, cell })),
+            }}
           />
           {isAbout && (
             <Field label="From the submissions in">
@@ -84,7 +91,14 @@ export function CellPanel() {
           )}
           {parts.length === 0 && inFile?.formula && <Notice>There is a formula here. It keeps working, also when the list gets longer.</Notice>}
           {parts.length === 0 && !inFile?.formula && inFile?.text && zone !== "list" && (
-            <p {...stylex.props(styles.text)}>Now in the file: “{inFile.text}”. It stays unless you add something.</p>
+            <>
+              <p {...stylex.props(styles.text)}>Now in the file: “{inFile.text}”. It stays unless you add something.</p>
+              {hasMarks(inFile.text, design.blanks.marks) ? (
+                <FindHere cell={cell} />
+              ) : (
+                <p {...stylex.props(styles.text)}>To write it anew for each file, add a “Field”.</p>
+              )}
+            </>
           )}
           {parts.length > 0 && inFile?.formula && <Notice tone="warn">This replaces the formula that is in this cell.</Notice>}
           {parts.length > 1 && (
@@ -96,6 +110,23 @@ export function CellPanel() {
       )}
       {inColumn && <ColumnTools key={`${sheet.name}-${col}`} title={heading} />}
     </div>
+  )
+}
+
+/** For a cell whose text has marks that nothing was made of, such as a heading. */
+function FindHere({ cell }: { cell: string }) {
+  const { report, design, change } = useEditor()
+  const { sheet } = useSheet()
+  const find = useMutation({
+    mutationFn: () => api.findFields(report.info.id, design, design.blanks.marks, [sheet.name, cell]),
+    onSuccess: (found) => change((d) => setCell(d, sheet.name, cell, sheetIn(found, sheet.name).cells[cell] ?? null)),
+    onError: (e) => toast.problem(e),
+  })
+  const [open, close] = design.blanks.marks
+  return (
+    <Button size="sm" icon={PencilLine} pending={find.isPending} onClick={() => find.mutate()} style={styles.clear}>
+      Let me write what is in {open} {close}
+    </Button>
   )
 }
 

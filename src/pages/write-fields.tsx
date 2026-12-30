@@ -45,9 +45,9 @@ function OneField({ ask, report, word, change, note }: { ask: Ask; report: numbe
   const long = ask.long || value.includes("\n") || value.length > 70
   const draft = useDraft(report, ask, value, (text) => change((w) => ({ written: { ...w.written, [ask.path]: text } })))
   return (
-    <div {...stylex.props(styles.one, long && styles.wide)}>
+    <div {...stylex.props(writeStyles.one, long && writeStyles.wide)}>
       <Field
-        label={<span {...stylex.props(styles.label, ask.line && styles.beside, out && styles.out)}>{ask.name}</span>}
+        label={<span {...stylex.props(writeStyles.label, ask.line && styles.beside, out && writeStyles.out)}>{ask.name}</span>}
         help={out ? "This line is not in the file." : note ?? sentence(ask)}
       >
         {!out &&
@@ -67,7 +67,7 @@ function OneField({ ask, report, word, change, note }: { ask: Ask; report: numbe
           icon={out ? Eye : EyeOff}
           aria-label={`${out ? "Put this line back" : "Leave this line out"}: ${ask.name}`}
           onClick={() => change((w) => ({ without: out ? w.without.filter((p) => p !== ask.path) : [...w.without, ask.path] }))}
-          style={styles.leave}
+          style={writeStyles.leave}
         >
           {out ? "Put this line back" : "Leave this line out"}
         </Button>
@@ -91,7 +91,7 @@ function Rows({ ask, word, change }: { ask: Ask; word: Texts; change: ChangeText
     write(pasteRows(all, text, row, column, names.length))
   }
   return (
-    <div {...stylex.props(styles.wide)}>
+    <div {...stylex.props(writeStyles.wide)}>
       <div {...stylex.props(styles.scroll)}>
         <table {...stylex.props(styles.table)}>
           <thead>
@@ -148,7 +148,7 @@ function Rows({ ask, word, change }: { ask: Ask; word: Texts; change: ChangeText
         <Button size="sm" icon={Plus} onClick={() => setShown(count + 1)}>
           Add a row
         </Button>
-        <span {...stylex.props(styles.quiet)}>You can also paste rows from Excel.</span>
+        <span {...stylex.props(writeStyles.quiet)}>You can also paste rows from Excel.</span>
       </div>
     </div>
   )
@@ -162,8 +162,8 @@ function Photos({ ask, report, chosen, change }: { ask: Ask; report: number; cho
     // In the order of the file, whatever the order of the clicks.
     change((w) => ({ chosen: { ...w.chosen, [ask.path]: ask.photos.map((p) => p.tag).filter((t) => (t === tag ? !mine.includes(t) : mine.includes(t))) } }))
   return (
-    <div {...stylex.props(styles.wide)}>
-      <p {...stylex.props(styles.quiet)}>
+    <div {...stylex.props(writeStyles.wide)}>
+      <p {...stylex.props(writeStyles.quiet)}>
         Click the photos that go into the file. {count} of {ask.photos.length} chosen.
       </p>
       <div {...stylex.props(styles.photos)}>
@@ -203,16 +203,39 @@ function Photo({ photo, report, on, onClick }: { photo: AskPhoto; report: number
 
 const ring = `0 0 0 2px color-mix(in oklch, ${colors.ring} 45%, transparent)`
 
+/** For all that people write before a file is made. */
+export const writeStyles = stylex.create({
+  quiet: { fontSize: font.ui, lineHeight: 1.5, color: colors.mutedForeground },
+  one: { position: "relative", minWidth: 0 },
+  wide: { gridColumn: "1 / -1", minWidth: 0 },
+  label: { display: "block", minHeight: 20 },
+  out: { textDecorationLine: "line-through", color: colors.mutedForeground },
+  leave: { position: "absolute", insetInlineEnd: 0, top: -4, fontWeight: 400, color: colors.mutedForeground },
+  /** What comes next, at the bottom of the window. */
+  end: {
+    position: "sticky",
+    bottom: 0,
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space[3],
+    marginTop: "auto",
+    marginInline: -32,
+    marginBottom: -40,
+    paddingInline: space[8],
+    paddingBlock: space[3.5],
+    borderTopWidth: 1,
+    borderTopStyle: "solid",
+    borderTopColor: colors.border,
+    backgroundColor: colors.background,
+  },
+})
+
 const styles = stylex.create({
   fields: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", alignItems: "start", columnGap: space[4], rowGap: space[4], padding: space[4] },
   close: { paddingTop: space[1] },
-  wide: { gridColumn: "1 / -1", minWidth: 0 },
-  quiet: { fontSize: font.ui, lineHeight: 1.5, color: colors.mutedForeground },
-  one: { position: "relative", minWidth: 0 },
-  label: { display: "block", minHeight: 20 },
   beside: { paddingInlineEnd: 158 },
-  leave: { position: "absolute", insetInlineEnd: 0, top: -4, fontWeight: 400, color: colors.mutedForeground },
-  out: { textDecorationLine: "line-through", color: colors.mutedForeground },
   scroll: { overflowX: "auto" },
   table: { width: "100%", borderCollapse: "collapse" },
   head: { paddingInline: space[1], paddingBottom: space[1.5], fontSize: font.ui, fontWeight: 500, textAlign: "start" },

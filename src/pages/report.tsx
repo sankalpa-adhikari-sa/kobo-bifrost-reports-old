@@ -133,7 +133,7 @@ function ScheduleForm({ report }: { report: ReportInfo }) {
         title="Create it automatically"
         text={
           on
-            ? `${scheduleText(schedule)}. If the app was not running at that time, the file is made when it starts.${report.word ? " What you wrote last time goes into it again." : ""}`
+            ? `${scheduleText(schedule)}. If the app was not running at that time, the file is made when it starts.${report.asks ? " What you wrote last time goes into it again." : ""}`
             : "A new file every hour, day or week."
         }
       >

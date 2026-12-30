@@ -1,17 +1,18 @@
 // What concerns the whole file: how many are made, their names, and other forms.
 import * as stylex from "@stylexjs/stylex"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Plus, Trash2 } from "lucide-react"
+import { PencilLine, Plus, Search, Trash2 } from "lucide-react"
 import type { ReactNode } from "react"
 import { useCallback, useState } from "react"
 
 import { fileKind } from "@/components/file-kind"
 import { useForms } from "@/components/form-list"
+import { LinkButton } from "@/components/link-button"
 import { QuestionPicker } from "@/components/question-picker"
 import { doing } from "@/components/run"
 import { chooseTemplate, type Template } from "@/components/template-drop"
 import { Button } from "@/components/ui/button"
-import { Field, Select } from "@/components/ui/controls"
+import { Field, Input, Select } from "@/components/ui/controls"
 import { Dialog } from "@/components/ui/dialog"
 import { ProblemNotice, ProgressBar } from "@/components/ui/feedback"
 import { toast } from "@/components/ui/toast"
@@ -19,7 +20,8 @@ import { api, queries } from "@/lib/api"
 import type { Link } from "@/lib/bindings/Link"
 import type { Progress } from "@/lib/bindings/Progress"
 import type { Split } from "@/lib/bindings/Split"
-import { nextLinkId, removeLink, splitAs, splitBy } from "@/lib/design"
+import { blankPart, freeName, nextLinkId, removeLink, renameField, sheetFields, splitAs, splitBy, textPart } from "@/lib/design"
+import { plural } from "@/lib/format"
 import { catalogOf, groupsOf, type Question } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -40,10 +42,12 @@ export function FilePanel() {
   }
   const replace = useMutation({
     mutationFn: async (template: Template) => {
-      await api.replaceTemplate(report.info.id, template.source)
-      return template.name
+      const design = await api.replaceTemplate(report.info.id, template.source)
+      return { name: template.name, design }
     },
-    onSuccess: async (name) => {
+    onSuccess: async ({ name, design }) => {
+      // The fields of an Excel file are those of the new one.
+      if (!word) change(() => design)
       await client.invalidateQueries({ queryKey: ["report", report.info.id] })
       void client.invalidateQueries({ queryKey: ["preview", report.info.id] })
       void client.invalidateQueries({ queryKey: ["reports"] })
@@ -70,8 +74,23 @@ export function FilePanel() {
       </Part>
 
       <Part title="File name" note={split.kind !== "perSubmission" ? undefined : "Add an answer, so the files can be told apart."}>
-        <PartsEditor parts={design.fileName} many={split.kind !== "perSubmission"} autos={["today", "count"]} onChange={(fileName, tag) => change((d) => ({ ...d, fileName }), tag)} />
+        <PartsEditor
+          parts={design.fileName}
+          many={split.kind !== "perSubmission"}
+          autos={["today", "count"]}
+          onChange={(fileName, tag) => change((d) => ({ ...d, fileName }), tag)}
+          fields={
+            word
+              ? undefined
+              : {
+                  onAdd: () => change((d) => ({ ...d, fileName: [...d.fileName, ...(d.fileName.length > 0 ? [textPart(" ")] : []), blankPart(freeName(d, "Field"))] })),
+                  onRename: (from, to) => change((d) => renameField(d, from, to, "fileName")),
+                }
+          }
+        />
       </Part>
+
+      {!word && <Fields />}
 
       {languages.length > 1 && (
         <Part title="Language of the answers" note="For answers that are chosen from a list.">
@@ -106,6 +125,68 @@ export function FilePanel() {
         </Button>
       </Part>
     </div>
+  )
+}
+
+const usualMarks: [string, string][] = [
+  ["[", "]"],
+  ["{", "}"],
+  ["{{", "}}"],
+  ["«", "»"],
+  ["<", ">"],
+]
+
+/** What people write into the file themselves, and how the file marks it. */
+function Fields() {
+  const { design, change, report } = useEditor()
+  const { marks } = design.blanks
+  const [other, setOther] = useState<[string, string] | null>(null)
+  const names = sheetFields(design).map((f) => f.name)
+  const find = useMutation({
+    mutationFn: (marks: [string, string]) => api.findFields(report.info.id, design, marks),
+    onSuccess: (found, [open, close]) => {
+      change(() => found)
+      setOther(null)
+      const count = sheetFields(found).length
+      toast.done(count > 0 ? `This report has ${plural(count, "field")} to write` : `Nothing is marked with ${open} ${close} in this file`)
+    },
+    onError: (e) => toast.problem(e),
+  })
+  const known = usualMarks.some(([open, close]) => open === marks[0] && close === marks[1])
+  const options = [...usualMarks, ...(known ? [] : [marks])]
+  const text = ([open, close]: readonly [string, string]) => `${open}Name${close}`
+  return (
+    <Part title="Fields you write yourself" note="Such as a place or a date in the heading. The app asks for them before it makes a file, and those with the same name have the same text.">
+      <Field label="In the file they look like">
+        <Select
+          value={other ? "other" : text(marks)}
+          onChange={(value) => {
+            const chosen = options.find((m) => text(m) === value)
+            if (chosen) find.mutate(chosen)
+            else setOther(["", ""])
+          }}
+          options={[...options.map((m) => ({ value: text(m), label: text(m) })), { value: "other", label: "Something else…" }]}
+        />
+      </Field>
+      {other && (
+        <div {...stylex.props(styles.marks)}>
+          <Input aria-label="Before the name" placeholder="Before" value={other[0]} onValueChange={(open) => setOther([open, other[1]])} />
+          <span {...stylex.props(styles.name)}>Name</span>
+          <Input aria-label="After the name" placeholder="After" value={other[1]} onValueChange={(close) => setOther([other[0], close])} />
+        </div>
+      )}
+      <p {...stylex.props(styles.note)}>{names.length > 0 ? names.join(" · ") : "There are none yet. You can also click any cell and add a “Field” to it."}</p>
+      <div {...stylex.props(styles.buttons)}>
+        <Button size="sm" icon={Search} pending={find.isPending} disabled={!!other && (!other[0].trim() || !other[1].trim())} onClick={() => find.mutate(other ?? marks)}>
+          Find them in the file
+        </Button>
+        {names.length > 0 && (
+          <LinkButton size="sm" icon={PencilLine} to="/reports/$id/write" params={{ id: report.info.id }}>
+            Write them
+          </LinkButton>
+        )}
+      </div>
+    </Part>
   )
 }
 
@@ -196,6 +277,9 @@ const styles = stylex.create({
   title: { fontSize: font.ui, fontWeight: 600 },
   note: { fontSize: font.xs, lineHeight: 1.55, color: colors.mutedForeground, overflowWrap: "anywhere" },
   start: { alignSelf: "flex-start" },
+  marks: { display: "flex", alignItems: "center", gap: space[2] },
+  name: { flexShrink: 0, fontSize: font.ui, color: colors.mutedForeground },
+  buttons: { display: "flex", flexWrap: "wrap", gap: space[1.5] },
   end: { alignSelf: "flex-end" },
   link: { display: "flex", alignItems: "center", gap: space[2], paddingInline: space[2.5], paddingBlock: space[1.5], borderWidth: 1, borderStyle: "solid", borderColor: colors.border, borderRadius: radius.lg },
   linkText: { display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0, fontSize: font.ui, fontWeight: 500, overflowWrap: "anywhere" },

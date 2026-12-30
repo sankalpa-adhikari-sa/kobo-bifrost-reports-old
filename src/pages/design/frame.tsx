@@ -20,6 +20,7 @@ import type { Design } from "@/lib/bindings/Design"
 import type { FormDetail } from "@/lib/bindings/FormDetail"
 import type { Preview } from "@/lib/bindings/Preview"
 import type { Report } from "@/lib/bindings/Report"
+import { sheetFields } from "@/lib/design"
 import { catalogOf, groupsOf } from "@/lib/questions"
 import { colors, font, space } from "@/styles/tokens.stylex"
 
@@ -50,7 +51,8 @@ export function Frame({ setup, ready, children }: { setup: ReturnType<typeof use
   const { name: kind, icon } = fileKind(report.info.word)
   const start = async () => {
     await history.flush()
-    run(report.info)
+    // A field may have been added or taken out just now.
+    run({ ...report.info, asks: report.info.word || sheetFields(history.design).length > 0 })
   }
   useHotkey("Mod+Z", () => history.undo?.(), { ignoreInputs: true })
   useHotkey("Mod+Shift+Z", () => history.redo?.(), { ignoreInputs: true })

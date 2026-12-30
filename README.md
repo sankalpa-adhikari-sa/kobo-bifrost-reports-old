@@ -72,6 +72,7 @@ Get a new file every hour, day or week, also when the window is closed, and only
 - Several lists on one sheet, each with its own conditions, order and groups. A list grows down or to the right.
 - One file for everything, or one for each submission, district or project.
 - One row for each household member, or for each entry of any other repeating group.
+- Fields in the Excel file that you write yourself, such as `[place]` or `[day]`: the app asks for them once and puts them wherever they are.
 - Photos in the file, ✓ and ✗ instead of Yes and No, and dates, amounts and land units the way your office writes them.
 - Answers about the same person from a second form.
 - The setup of a report to share with a colleague, and a backup of everything for a new computer.

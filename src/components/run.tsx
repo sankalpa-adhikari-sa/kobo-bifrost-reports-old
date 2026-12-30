@@ -19,7 +19,7 @@ import type { Scheduled } from "@/lib/bindings/Scheduled"
 import { plural } from "@/lib/format"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
-type Report = { id: number; name: string; word: boolean }
+type Report = { id: number; name: string; word: boolean; /** People write something into its files themselves. */ asks: boolean }
 /** `saved`: from the answers downloaded last time. `checked`: the same, and someone saw what looks odd. */
 type How = "saved" | "checked"
 /** Something that makes files. */
@@ -38,15 +38,15 @@ const RunContext = createContext<(job: Job, how?: How) => void>(() => {})
 /** Starts a job and shows how it goes. */
 export const useMake = () => useContext(RunContext)
 
-/** Starts making a report's files. For a Word file it first asks what only people know. */
+/** Starts making a report's files. It first asks what only people know; `written`: they were asked. */
 export function useRun() {
   const make = useMake()
   const navigate = useNavigate()
   return useCallback(
-    (report: Report, how?: How) => {
-      if (report.word && !how) return void navigate({ to: "/reports/$id/write", params: { id: report.id } })
+    (report: Report, how?: How | "written") => {
+      if (report.asks && !how) return void navigate({ to: "/reports/$id/write", params: { id: report.id } })
       const { id, name, word } = report
-      make({ name, noun: `${fileKind(word).name} file`, report: id, make: (how, onProgress) => api.runReport(id, { saved: !!how, checked: how === "checked" }, onProgress) }, how)
+      make({ name, noun: `${fileKind(word).name} file`, report: id, make: (how, onProgress) => api.runReport(id, { saved: !!how, checked: how === "checked" }, onProgress) }, how === "written" ? undefined : how)
     },
     [make, navigate],
   )

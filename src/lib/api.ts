@@ -84,7 +84,10 @@ export const api = {
   saveDesign: (id: number, design: Design) => invoke<void>("save_design", { id, design }),
   renameReport: (id: number, name: string) => invoke<void>("rename_report", { id, name }),
   setSchedule: (id: number, schedule: Schedule) => invoke<void>("set_schedule", { id, schedule }),
-  replaceTemplate: (id: number, source: TemplateSource) => invoke<void>("replace_template", { id, source }),
+  /** The design it has then: the fields of an Excel file are those of the new one. */
+  replaceTemplate: (id: number, source: TemplateSource) => invoke<Design>("replace_template", { id, source }),
+  /** The design with the fields that an Excel file has in these marks. `cell`: only those of one cell, by its sheet and address. */
+  findFields: (id: number, design: Design, marks: [string, string], cell: [string, string] | null = null) => invoke<Design>("find_fields", { id, design, marks, cell }),
   duplicateReport: (id: number) => invoke<number>("duplicate_report", { id }),
   shareReport: (id: number, path: string) => invoke<void>("share_report", { id, path }),
   openShared: (path: string) => invoke<SharedReport>("open_shared", { path }),

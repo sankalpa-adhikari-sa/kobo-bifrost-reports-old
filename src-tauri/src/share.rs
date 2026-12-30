@@ -11,7 +11,9 @@ use crate::error::{Error, Result};
 use crate::report::model::Design;
 
 /// Raised when an older app could no longer read the file.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
+/// What the first version can still read: a report without fields that people write into.
+const WITHOUT_BLANKS: u32 = 3;
 /// The file comes from outside: a small one could unpack to more than the memory holds.
 const LARGEST: u64 = 100 * 1024 * 1024;
 
@@ -34,7 +36,10 @@ impl Shared {
             word.without.clear();
             word.chosen.clear();
         }
-        Self { format: FORMAT, name, form_uid, form_name, template_name, design }
+        design.blanks.written.clear();
+        design.blanks.without.clear();
+        let format = if design.blank_names().is_empty() { WITHOUT_BLANKS } else { FORMAT };
+        Self { format, name, form_uid, form_name, template_name, design }
     }
 
     /// Every form it uses, once: its own first, then the ones it adds answers from.

@@ -9,7 +9,7 @@ import { applyProposals, byName, dropProposals, findingsOf, paperFields, wanted 
 import { setBlank, textPart, wordOf } from "./design"
 import { sentence } from "./sentence"
 
-const empty: Design = { sheets: [], language: 0, split: { kind: "oneFile" }, fileName: [], links: [], word: null }
+const empty: Design = { sheets: [], language: 0, split: { kind: "oneFile" }, fileName: [], links: [], word: null, blanks: { marks: ["[", "]"], written: {}, without: [] } }
 const parts = (text: string) => [textPart(text)]
 const said = (id: string, text: string): Proposal => ({ id, name: id, content: { parts: parts(text) } })
 

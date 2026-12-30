@@ -2,6 +2,7 @@
 
 use kobo_excel_builder_lib::kobo::form::FormSchema;
 use kobo_excel_builder_lib::photo::Photo;
+use kobo_excel_builder_lib::report::blanks;
 use kobo_excel_builder_lib::report::build::{Built, Outcome, Source, build};
 use kobo_excel_builder_lib::report::check::{Finding, FindingKind, check};
 use kobo_excel_builder_lib::report::model::*;
@@ -9,6 +10,8 @@ use kobo_excel_builder_lib::report::suggest::{find_layout, find_layouts, suggest
 use kobo_excel_builder_lib::xlsx::Package;
 use kobo_excel_builder_lib::xlsx::view::{SheetView, Viewer};
 use serde_json::{Value, json};
+
+mod office;
 
 const TEMPLATE: &[u8] = include_bytes!("fixtures/office.xlsx");
 
@@ -80,10 +83,20 @@ fn run_form(
     rows: &[Value],
     photos: &dyn Fn(&Photo) -> Option<Vec<u8>>,
 ) -> (Vec<Built>, Outcome) {
+    run_file(TEMPLATE, schema, design, rows, photos)
+}
+
+fn run_file(
+    template: &[u8],
+    schema: &FormSchema,
+    design: &Design,
+    rows: &[Value],
+    photos: &dyn Fn(&Photo) -> Option<Vec<u8>>,
+) -> (Vec<Built>, Outcome) {
     let mut files = Vec::new();
     let outcome = build(
         &Source {
-            template: TEMPLATE,
+            template,
             report_name: "Office",
             design,
             schema,
@@ -1142,4 +1155,140 @@ fn a_list_to_the_right_follows_columns_that_come_and_go() {
         (across.col, across.last_col) = (across.col + 1, across.last_col + 1);
     }
     assert_eq!(left(&design), ("No Name Budget Share".into(), "Budget 1000 3000 5000 9000".into()));
+}
+
+/// The design the app proposes for the first sheet of a form with fields.
+fn with_fields(template: &[u8]) -> Design {
+    let views = sheets(template);
+    let mut design = Design { sheets: vec![suggest_sheet(&views[0], &schema())], ..Default::default() };
+    design.blanks.marks = blanks::usual_marks(&design, &views).unwrap();
+    blanks::find(&mut design, &views);
+    design
+}
+
+fn fill_fields(template: &[u8], design: &Design) -> (Vec<SheetView>, Outcome) {
+    let (files, outcome) = run_file(template, &schema(), design, &submissions(), &|_| None);
+    (sheets(&files[0].bytes), outcome)
+}
+
+fn write(design: &mut Design, texts: &[(&str, &str)]) {
+    design.blanks.written.extend(texts.iter().map(|(name, text)| ((*name).to_owned(), (*text).to_owned())));
+}
+
+#[test]
+fn a_field_says_the_same_everywhere() {
+    let template = office::with_fields();
+    let mut design = with_fields(&template);
+    // Not the heading "ठेगाना [वडा]", nor the sample of an entry.
+    assert_eq!(design.blank_names(), ["स्थान", "मिति", "कार्यक्रम", "कर्मचारी", "दर रु."]);
+    write(&mut design, &[("स्थान", " पहिलो गाउँ\n"), ("मिति", "२०८३/०९/१५"), ("कर्मचारी", "=1+1"), ("दर रु.", "1250")]);
+    write(&mut design, &[("कार्यक्रम", "सिंचाई <क> & ख"), ("अरू", "कतै छैन")]);
+    let (views, outcome) = fill_fields(&template, &design);
+    assert_eq!(outcome, Outcome { used: 5, total: 5, ..Default::default() });
+    let s = &views[0];
+    assert_eq!((s.text(3, 1), s.text(4, 1)), ("स्थान: पहिलो गाउँ", "मिति २०८३/०९/१५ को सूची, पहिलो गाउँ"));
+    assert_eq!((s.text(5, 3), s.text(6, 1)), ("ठेगाना [वडा]", "(क) सिंचाई <क> & ख"));
+    assert_eq!((s.text(7, 2), s.text(11, 2)), ("राम", "श्याम"), "the list is as before");
+    assert_eq!(s.text(14, 1), "तयार गर्ने: =1+1", "it moves with the cells under the list");
+    assert_eq!(views[5].text(1, 1), "Decisions of पहिलो गाउँ");
+    // A number alone in its cell can be calculated with.
+    let bytes = run_file(&template, &schema(), &design, &submissions(), &|_| None).0.swap_remove(0).bytes;
+    assert!(part_text(&bytes, "xl/worksheets/sheet4.xml").contains("<v>1250</v>"));
+}
+
+#[test]
+fn a_field_nobody_wrote_stays_marked() {
+    let template = office::with_fields();
+    let mut design = with_fields(&template);
+    write(&mut design, &[("मिति", "आज"), ("कार्यक्रम", "x"), ("दर रु.", "  ")]);
+    design.blanks.without = vec!["कर्मचारी".into()];
+    design.file_name = vec![
+        Part::Text { text: "सूची ".into() },
+        Part::Blank { name: "मिति".into() },
+        Part::Blank { name: "स्थान".into() },
+    ];
+    let (views, outcome) = fill_fields(&template, &design);
+    assert_eq!((views[0].text(3, 1), views[0].text(4, 1)), ("स्थान: [स्थान]", "मिति आज को सूची, [स्थान]"));
+    assert_eq!(views[0].text(14, 1), "तयार गर्ने:", "left empty: the words around it stay");
+    assert_eq!(views[3].text(2, 1), "[दर रु.]");
+    assert_eq!(outcome.warnings.len(), 1);
+    let said = &outcome.warnings[0];
+    assert!(said.starts_with("“स्थान” and “दर रु.” are not written yet."), "{said}");
+    let (files, _) = run_file(&template, &schema(), &design, &submissions(), &|_| None);
+    assert_eq!(files[0].name, "सूची आज", "the file is not named after a field");
+
+    write(&mut design, &[("स्थान", "यहाँ"), ("दर रु.", "-")]);
+    assert_eq!(fill_fields(&template, &design).1.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn fields_have_the_marks_of_the_file() {
+    for (open, close) in [("{{", "}}"), ("{", "}"), ("«", "»"), ("<", ">")] {
+        let template = office::office(&[("स्थान:", &format!("स्थान: {open}स्थान{close}")), ("मिति:", "मिति: ( )")]);
+        let mut design = with_fields(&template);
+        assert_eq!(design.blanks.marks, (open.to_owned(), close.to_owned()));
+        assert_eq!(design.blank_names(), ["स्थान"]);
+        assert_eq!(fill_fields(&template, &design).0[0].text(3, 1), format!("स्थान: {open}स्थान{close}"));
+        write(&mut design, &[("स्थान", "यहाँ")]);
+        assert_eq!(fill_fields(&template, &design).0[0].text(3, 1), "स्थान: यहाँ");
+    }
+    // Other marks take the place of what was found with the old ones, but not of what someone set up.
+    let template = office::office(&[("स्थान:", "[स्थान] %गाउँ%"), ("मिति:", "[मिति]")]);
+    let (mut design, views) = (with_fields(&template), sheets(&template));
+    design.sheets[0].cells.insert("A4".into(), cell(vec![Part::Blank { name: "दिन".into() }]));
+    blanks::forget(&mut design, &views);
+    design.blanks.marks = ("%".into(), "%".into());
+    blanks::find(&mut design, &views);
+    assert_eq!(design.blank_names(), ["गाउँ", "दिन"]);
+    assert_eq!(sheets(TEMPLATE).len(), 7);
+    assert!(blanks::usual_marks(&Design::default(), &sheets(TEMPLATE)).is_none(), "a file without fields");
+}
+
+#[test]
+fn a_newer_file_brings_its_own_fields() {
+    let (old, new) = (
+        office::with_fields(),
+        office::office(&[
+            ("स्थान:", "स्थान: [स्थान], [जिल्ला]"),
+            ("मिति:", "मिति [मिति] को सूची, [स्थान]"),
+            ("तयार गर्ने", "तयार गर्ने: [कर्मचारी]"),
+            ("Visit", "[भ्रमण]"),
+        ]),
+    );
+    let mut design = with_fields(&old);
+    // Taken out by hand, and changed by hand.
+    design.sheets[0].cells.remove("A12");
+    design.sheets[0].cells.insert("A4".into(), cell(vec![Part::Blank { name: "दिन".into() }]));
+    write(&mut design, &[("स्थान", "यहाँ")]);
+    let list: Vec<String> = design.sheets[0].cells.keys().filter(|a| a.ends_with('7')).cloned().collect();
+    blanks::follow(&mut design, &sheets(&old), &sheets(&new));
+    let sheet = |name: &str| design.sheets.iter().find(|s| s.name == name);
+    let checklist = sheet("चेकलिस्ट").unwrap();
+    assert!(!checklist.cells.contains_key("A12"), "taken out before, and the same in the new file");
+    assert!(!checklist.cells.contains_key("A6"), "no longer in the file");
+    assert_eq!(checklist.cells["A4"].parts, [Part::Blank { name: "दिन".into() }]);
+    assert!(list.iter().all(|a| checklist.cells.contains_key(a)), "answers stay");
+    assert!(sheet("Two").is_none(), "nothing is left on it");
+    assert_eq!(design.blank_names(), ["स्थान", "जिल्ला", "दिन", "भ्रमण"]);
+    assert_eq!(design.blanks.said("स्थान"), Some("यहाँ"));
+}
+
+#[test]
+fn a_heading_has_a_field_when_asked() {
+    let template = office::with_fields();
+    let mut design = with_fields(&template);
+    blanks::find_in(&mut design, &sheets(&template), "चेकलिस्ट", "C5");
+    blanks::find_in(&mut design, &sheets(&template), "चेकलिस्ट", "B5");
+    write(&mut design, &[("वडा", "५")]);
+    let (views, _) = fill_fields(&template, &design);
+    assert_eq!((views[0].text(5, 2), views[0].text(5, 3)), ("आवेदकको नाम", "ठेगाना ५"));
+}
+
+#[test]
+fn a_page_with_only_fields_takes_what_the_lists_take() {
+    let template = office::with_fields();
+    let mut design = with_fields(&template);
+    design.sheets[0].lists[0].filters = only("who/program", FilterOp::Is, "water");
+    let (_, outcome) = fill_fields(&template, &design);
+    assert_eq!((outcome.used, outcome.total), (3, 5), "the other sheets only have fields");
 }

@@ -19,7 +19,7 @@ To work on the help from Claude without a key, set `KOBO_CLAUDE_SERVER` to the a
 | `src/pages`, `src/components` | The page: React, TanStack Router, Query, Table and Virtual, Base UI, StyleX, Pragmatic drag and drop |
 | `src/lib/design.ts` | What dropping, moving and grouping do to a report's design |
 | `src-tauri/src/kobo` | KoboToolbox: requests, forms and answers. All of them go through Rust, because KoboToolbox does not accept requests from a web page |
-| `src-tauri/src/report` | From submissions and a design to values, and recognising columns. `writing.rs` says how dates and amounts are written in which country |
+| `src-tauri/src/report` | From submissions and a design to values, and recognising columns and the fields people write themselves. `writing.rs` says how dates and amounts are written in which country |
 | `src-tauri/src/docx` | Finding the blanks and repeated parts of Word files, filling them, and making a template of a finished letter |
 | `src-tauri/src/xlsx` | Reading and filling Excel files. Everything the app does not touch is kept as it was |
 | `src-tauri/src/ai.rs` | What Claude is asked, and its answers. `core/help.rs` says what is sent, `report/facts.rs` which answers belong to a draft |

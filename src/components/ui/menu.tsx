@@ -10,12 +10,18 @@ import { popupWithHotkeys } from "./overlay-hotkeys"
 
 export type MenuEntry =
   | { label: string; icon?: LucideIcon; onClick: () => void; danger?: boolean; disabled?: boolean; /** Ticked: one of a few choices. */ on?: boolean }
+  /** Opens another menu beside it. */
+  | { label: string; icon?: LucideIcon; items: readonly MenuEntry[] }
   | "separator"
 
 function Entries({ items }: { items: readonly MenuEntry[] }) {
   return items.map((item, i) =>
     item === "separator" ? (
       <Primitive.Separator key={`line-${i}`} {...stylex.props(menu.separator)} />
+    ) : "items" in item ? (
+      <SubMenu key={item.label} label={item.label} icon={item.icon}>
+        <Entries items={item.items} />
+      </SubMenu>
     ) : (
       <Primitive.Item key={item.label} disabled={item.disabled} onClick={item.onClick} {...stylex.props(menu.item, item.danger && menu.danger)}>
         {item.icon && <item.icon size={15} aria-hidden {...stylex.props(!item.danger && menu.icon)} />}

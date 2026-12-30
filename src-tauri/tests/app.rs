@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use kobo_excel_builder_lib::core::{Core, Person, Run, Stage, TemplateSource};
 use kobo_excel_builder_lib::db::Db;
 use kobo_excel_builder_lib::error::Error;
-use kobo_excel_builder_lib::report::model::{Across, AddedColumn, CellContent, Format, Link, Part, Split};
+use kobo_excel_builder_lib::report::model::{Across, AddedColumn, CellContent, Design, Format, Link, Part, Split};
 use kobo_excel_builder_lib::schedule::{Every, Schedule};
 use kobo_excel_builder_lib::secrets::Secrets;
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 mod docx;
+mod office;
 
 const TOKEN: &str = "secret123";
 
@@ -656,4 +657,67 @@ async fn a_person_has_all_documents() {
     app.leave_out("aForm1", 2, true).unwrap();
     assert!(app.person("aForm1", 2, |_| {}).await.unwrap_err().to_string().contains("left out"));
     assert_eq!(app.people("aForm1", |_| {}).await.unwrap().people.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_excel_report_asks_for_its_fields() {
+    let (_server, address) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    app.connect(&address, TOKEN).await.unwrap();
+    let excel = |name: &str, bytes: Vec<u8>| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        TemplateSource::Path { path: path.to_string_lossy().into() }
+    };
+    let plain = app.create_report("plain", "aForm1", &template(), |_| {}).await.unwrap();
+    assert!(!app.report(plain).unwrap().info.asks);
+    let id = app.create_report("सूची", "aForm1", &excel("a.xlsx", office::with_fields()), |_| {}).await.unwrap();
+    let report = app.report(id).unwrap();
+    assert!(report.info.asks && !report.info.word);
+    let mut design = report.design;
+    assert_eq!(design.blank_names(), ["स्थान", "मिति", "कार्यक्रम", "कर्मचारी", "दर रु."]);
+    for (name, text) in [("स्थान", "यहाँ"), ("मिति", "आज"), ("कर्मचारी", "क"), ("दर रु.", "5")]
+    {
+        design.blanks.written.insert(name.into(), text.into());
+    }
+    app.save_design(id, &design).unwrap();
+    let made = app.run(id, Run::Saved { checked: true }, |_| {}).await.unwrap();
+    assert!(made.outcome.warnings[0].starts_with("“कार्यक्रम” is not written yet."), "{:?}", made.outcome.warnings);
+    let shown = app.preview(id, design.clone(), |_| {}).await.unwrap();
+    assert_eq!((shown.sheets[0].text(3, 1), shown.sheets[0].text(6, 1)), ("स्थान: यहाँ", "(क) [कार्यक्रम]"));
+
+    // What was written stays with its writer, but is in a backup.
+    let path = dir.path().join("a.koboreport");
+    app.share_report(id, &path).unwrap();
+    let forms = HashMap::from([("aForm1".to_string(), "aForm1".to_string())]);
+    let copy = app.add_shared(&path, "copy", &forms, |_| {}).await.unwrap();
+    let copied = app.report(copy).unwrap().design;
+    assert!(copied.blanks.written.is_empty());
+    assert_eq!(copied.blank_names(), design.blank_names());
+    let backup = dir.path().join("a.kobobackup");
+    app.save_backup(&backup).unwrap();
+    app.delete_report(id).unwrap();
+    assert_eq!(app.restore_backup(&backup).unwrap().reports, ["सूची"]);
+    let id = app.reports().unwrap().into_iter().find(|r| r.name == "सूची").unwrap().id;
+    assert_eq!(app.report(id).unwrap().design.blanks, design.blanks);
+
+    // Other marks: what the old ones found goes, and comes back with them.
+    let marks = |open: &str, close: &str| (open.to_owned(), close.to_owned());
+    let other = app.find_fields(id, design.clone(), marks("%", " % "), None).unwrap();
+    assert!(other.blank_names().is_empty() && other.blanks.written == design.blanks.written);
+    let json = |design: &Design| serde_json::to_value(design).unwrap();
+    assert_eq!(json(&app.find_fields(id, other, marks("[", "]"), None).unwrap()), json(&design));
+    assert!(app.find_fields(id, design.clone(), marks("[", " "), None).is_err());
+    let heading = app.find_fields(id, design.clone(), marks("[", "]"), Some(("चेकलिस्ट", "C5"))).unwrap();
+    assert!(heading.blank_names().contains(&"वडा") && heading.blank_names().len() == 6);
+
+    // A newer file.
+    let newer = excel("b.xlsx", office::office(&[("स्थान:", "[स्थान], [जिल्ला]")]));
+    let design = app.replace_template(id, &newer).unwrap();
+    assert_eq!(design.blank_names(), ["स्थान", "जिल्ला"]);
+    assert_eq!(json(&app.report(id).unwrap().design), json(&design));
+    assert_eq!(app.preview(id, design, |_| {}).await.unwrap().sheets[0].text(3, 1), "यहाँ, [जिल्ला]");
+    app.replace_template(id, &template()).unwrap();
+    assert!(!app.report(id).unwrap().info.asks);
 }

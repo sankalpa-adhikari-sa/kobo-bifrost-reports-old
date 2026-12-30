@@ -5,18 +5,18 @@ import { reorderWithEdge } from "@atlaskit/pragmatic-drag-and-drop-hitbox/util/r
 import { draggable, dropTargetForElements } from "@atlaskit/pragmatic-drag-and-drop/element/adapter"
 import { combine } from "@atlaskit/pragmatic-drag-and-drop/utils/combine"
 import * as stylex from "@stylexjs/stylex"
-import { Calculator, ChevronDown, GripVertical, Hash, Plus, Sparkles, Trash2, Type } from "lucide-react"
+import { Calculator, ChevronDown, GripVertical, Hash, PencilLine, Plus, Sparkles, Trash2, Type } from "lucide-react"
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react"
 
 import { KindIcon } from "@/components/kind-icon"
 import { QuestionPicker } from "@/components/question-picker"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/controls"
+import { Field, Input, TextArea } from "@/components/ui/controls"
 import { Menu } from "@/components/ui/menu"
 import type { Auto } from "@/lib/bindings/Auto"
 import type { Format } from "@/lib/bindings/Format"
 import type { Part } from "@/lib/bindings/Part"
-import { autoNames, autoPart, fieldPart, sumPart, textPart } from "@/lib/design"
+import { autoNames, autoPart, fieldPart, leaveField, sheetFields, sumPart, textPart, writeField } from "@/lib/design"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
 import { partName } from "./chips"
@@ -33,14 +33,16 @@ type Props = {
   sums?: readonly string[]
   /** How a new piece is written at first. */
   usual?: (part: Part) => Part
+  /** For an Excel file: fields that people write themselves. */
+  fields?: { onAdd: () => void; onRename: (from: string, to: string) => void }
 }
 
-export function PartsEditor({ parts, onChange, many, autos, sums, usual }: Props) {
+export function PartsEditor({ parts, onChange, many, autos, sums, usual, fields }: Props) {
   const { catalog } = useEditor()
   const list = useId()
-  // A single answer shows its options until someone closes them.
-  const [chosen, setOpen] = useState<number | null>()
-  const open = chosen === undefined ? (parts.length === 1 ? 0 : null) : chosen
+  // A single answer shows its options until someone closes them, and so does a field that was just added.
+  const [chosen, setOpen] = useState<number | null | "newField">()
+  const open = chosen === "newField" ? parts.findLastIndex((p) => p.kind === "blank") : chosen === undefined ? (parts.length === 1 ? 0 : null) : chosen
   const set = (i: number, part: Part, tag?: string) => onChange(parts.map((p, n) => (n === i ? part : p)), tag)
   const add = (added: Part) => {
     const part = usual ? usual(added) : added
@@ -63,6 +65,7 @@ export function PartsEditor({ parts, onChange, many, autos, sums, usual }: Props
               part={part}
               many={many}
               sums={sums}
+              onRename={fields?.onRename}
               alone={parts.length === 1}
               open={open === i}
               onOpen={() => setOpen(open === i ? null : i)}
@@ -102,6 +105,19 @@ export function PartsEditor({ parts, onChange, many, autos, sums, usual }: Props
           }
           items={autos.map((a) => ({ label: autoNames[a].label, onClick: () => add(autoPart(a)) }))}
         />
+        {fields && (
+          <Button
+            size="sm"
+            icon={PencilLine}
+            title="Something you write yourself before the file is made"
+            onClick={() => {
+              fields.onAdd()
+              setOpen("newField")
+            }}
+          >
+            Field
+          </Button>
+        )}
         {sums && (
           <Button size="sm" icon={Calculator} onClick={() => add(sumPart(""))}>
             Calculation
@@ -118,6 +134,7 @@ type RowProps = {
   part: Part
   many: boolean
   sums?: readonly string[]
+  onRename?: (from: string, to: string) => void
   /** Nothing else is in the cell. */
   alone: boolean
   open: boolean
@@ -127,7 +144,7 @@ type RowProps = {
   onMove: (from: number, to: (parts: Part[]) => Part[]) => void
 }
 
-function PartRow({ index, list, part, many, sums, alone, open, onOpen, onChange, onRemove, onMove }: RowProps) {
+function PartRow({ index, list, part, many, sums, onRename, alone, open, onOpen, onChange, onRemove, onMove }: RowProps) {
   const { catalog, design } = useEditor()
   const row = useRef<HTMLLIElement>(null)
   const grip = useRef<HTMLSpanElement>(null)
@@ -158,9 +175,9 @@ function PartRow({ index, list, part, many, sums, alone, open, onOpen, onChange,
 
   const question = part.kind === "field" ? catalog.byKey.get(part.key) : undefined
   const missing = part.kind === "field" && !question
-  const formatted = part.kind === "field" || part.kind === "sum" || (part.kind === "auto" && part.what === "today")
+  const formatted = part.kind === "field" || part.kind === "sum" || part.kind === "blank" || (part.kind === "auto" && part.what === "today")
   const setFormat = (change: Partial<Format>) => {
-    if (part.kind !== "text") onChange({ ...part, format: { ...part.format, ...change } }, `format-${list}-${index}-${Object.keys(change).join()}`)
+    if (part.kind !== "text" && part.kind !== "blank") onChange({ ...part, format: { ...part.format, ...change } }, `format-${list}-${index}-${Object.keys(change).join()}`)
   }
   return (
     <li ref={row} {...stylex.props(styles.part, edge === "top" && styles.edgeTop, edge === "bottom" && styles.edgeBottom)}>
@@ -172,7 +189,7 @@ function PartRow({ index, list, part, many, sums, alone, open, onOpen, onChange,
           <Input aria-label="Text" value={part.text} placeholder="Type some text" onValueChange={(text) => onChange({ ...part, text }, `text-${list}-${index}`)} style={styles.textInput} />
         ) : (
           <button type="button" aria-expanded={formatted ? open : undefined} disabled={!formatted} onClick={onOpen} {...stylex.props(styles.name)}>
-            {question ? <KindIcon kind={question.field.kind} /> : part.kind === "sum" ? <Calculator size={14} aria-hidden {...stylex.props(styles.faint)} /> : <Hash size={14} aria-hidden {...stylex.props(styles.faint)} />}
+            {question ? <KindIcon kind={question.field.kind} /> : part.kind === "sum" ? <Calculator size={14} aria-hidden {...stylex.props(styles.faint)} /> : part.kind === "blank" ? <PencilLine size={14} aria-hidden {...stylex.props(styles.field)} /> : <Hash size={14} aria-hidden {...stylex.props(styles.faint)} />}
             <span {...stylex.props(styles.label, missing && styles.missing)}>
               {partName(part, catalog)}
               {missing && " (no longer in the form)"}
@@ -187,7 +204,12 @@ function PartRow({ index, list, part, many, sums, alone, open, onOpen, onChange,
           <SumOptions formula={part.formula} names={sums ?? []} onFormula={(formula) => onChange({ ...part, formula }, `sum-${list}-${index}`)} format={part.format} onChange={setFormat} />
         </div>
       )}
-      {open && part.kind !== "text" && part.kind !== "sum" && formatted && (
+      {open && part.kind === "blank" && (
+        <div {...stylex.props(styles.options)}>
+          <FieldOptions key={part.name} name={part.name} onRename={onRename} />
+        </div>
+      )}
+      {open && part.kind !== "text" && part.kind !== "sum" && part.kind !== "blank" && formatted && (
         <div {...stylex.props(styles.options)}>
           <FormatOptions
             format={part.format}
@@ -209,6 +231,44 @@ function PartRow({ index, list, part, many, sums, alone, open, onOpen, onChange,
   )
 }
 
+/** What a field is called, and what is written into it now. */
+function FieldOptions({ name, onRename }: { name: string; onRename?: (from: string, to: string) => void }) {
+  const { design, change } = useEditor()
+  const [typed, setTyped] = useState(name)
+  const others = sheetFields(design).filter((f) => f.name !== name)
+  // Taken when the person is done typing: half a name could be the one of another field.
+  const done = () => {
+    const next = typed.trim().replace(/\s+/g, " ")
+    if (next && next !== name) onRename?.(name, next)
+    else setTyped(name)
+  }
+  const left = design.blanks.without.includes(name)
+  const text = design.blanks.written[name] ?? ""
+  const write = (next: string) => change((d) => writeField(leaveField(d, name, false), name, next), `write-${name}`)
+  const Text = text.includes("\n") || text.length > 34 ? TextArea : Input
+  return (
+    <div {...stylex.props(styles.editor)}>
+      <Field label="Name" help="Fields with the same name have the same text.">
+        <Input value={typed} onValueChange={setTyped} onBlur={done} onKeyDown={(e) => e.key === "Enter" && done()} />
+      </Field>
+      {others.length > 0 && onRename && (
+        <Menu
+          align="start"
+          trigger={
+            <Button size="sm" variant="ghost" style={styles.same}>
+              Same text as another field…
+            </Button>
+          }
+          items={others.map((f) => ({ label: f.name, onClick: () => onRename(name, f.name) }))}
+        />
+      )}
+      <Field label="Text" help="You are asked for it before a file is made. What you write is kept for the next one.">
+        <Text value={text} placeholder={left ? "Left empty" : "Not written yet"} onValueChange={write} />
+      </Field>
+    </div>
+  )
+}
+
 const styles = stylex.create({
   editor: { display: "flex", flexDirection: "column", gap: space[2] },
   parts: { display: "flex", flexDirection: "column", gap: space[1.5] },
@@ -221,6 +281,8 @@ const styles = stylex.create({
   label: { flexGrow: 1, minWidth: 0, overflowWrap: "anywhere", lineHeight: 1.35 },
   missing: { color: colors.destructive },
   faint: { flexShrink: 0, color: colors.mutedForeground },
+  field: { flexShrink: 0, color: "#b7791f" },
+  same: { alignSelf: "flex-start", marginTop: -4, color: colors.mutedForeground },
   turned: { transform: "rotate(180deg)" },
   textInput: { flexGrow: 1, height: 28, marginBlock: 3 },
   options: { padding: space[3], borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border },

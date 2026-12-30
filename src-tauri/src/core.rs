@@ -23,6 +23,7 @@ use crate::error::{Error, Result};
 use crate::kobo::client::{Kobo, server_url};
 use crate::kobo::form::{Field, FieldKind, FormSchema};
 use crate::photo::{Photo, extension, fitted, prepare};
+use crate::report::blanks;
 use crate::report::build::{Built, Outcome, Source, build, photos_in, safe_file_name};
 use crate::report::check::{Finding, FindingKind, Names, check, label, mark};
 use crate::report::columns;
@@ -229,6 +230,8 @@ pub struct ReportInfo {
     pub ready: bool,
     /// Every submission gets its own file: it is one of a person's documents.
     pub per_person: bool,
+    /// People write something into its files themselves, so they are asked before one is made.
+    pub asks: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -353,6 +356,7 @@ impl From<&ReportRow> for ReportInfo {
             cells: r.design.filled() as u32,
             ready: r.design.word.is_some() || r.design.filled() > 0,
             per_person: r.design.split == Split::PerSubmission,
+            asks: r.design.word.is_some() || !r.design.blank_names().is_empty(),
         }
     }
 }
@@ -880,6 +884,10 @@ impl Core {
             .find(|d| !d.cells.is_empty())
             .into_iter()
             .collect();
+        if let Some(marks) = blanks::usual_marks(&design, &sheets) {
+            design.blanks.marks = marks;
+            blanks::find(&mut design, &sheets);
+        }
         let schedule = Schedule { time: "17:00".into(), only_new: true, ..Default::default() };
         self.db().add_report(
             &name,
@@ -922,11 +930,50 @@ impl Core {
         db.update_report(id, Column::CheckedAt, (schedule.every != Every::Never).then(now).as_deref())
     }
 
-    pub fn replace_template(&self, id: i64, source: &TemplateSource) -> Result<()> {
+    /// Returns the design, in which the fields of an Excel file are now those of the new one.
+    pub fn replace_template(&self, id: i64, source: &TemplateSource) -> Result<Design> {
         let (name, bytes) = read_template(source)?;
         look_at(&bytes, self.nepal())?;
-        fits(&bytes, &self.db().report(id)?.design)?;
-        self.db().set_template(id, &name, &bytes)
+        let db = self.db();
+        let mut design = db.report(id)?.design;
+        fits(&bytes, &design)?;
+        if design.word.is_some() {
+            db.set_template(id, &name, &bytes)?;
+            return Ok(design);
+        }
+        let (before, now) = (draw(&db.template(id)?, &design)?, draw(&bytes, &design)?);
+        blanks::follow(&mut design, &before.sheets, &now.sheets);
+        db.together(|| {
+            db.set_template(id, &name, &bytes)?;
+            db.update_report(id, Column::Design, Some(&serde_json::to_string(&design)?))
+        })?;
+        Ok(design)
+    }
+
+    /// A design that may not be saved yet with the fields its file has in these marks. `cell`: only
+    /// those of one cell, by its sheet and address.
+    pub fn find_fields(
+        &self,
+        id: i64,
+        mut design: Design,
+        marks: (String, String),
+        cell: Option<(&str, &str)>,
+    ) -> Result<Design> {
+        let marks = (marks.0.trim().to_owned(), marks.1.trim().to_owned());
+        if marks.0.is_empty() || marks.1.is_empty() {
+            return Err(Error::msg("Type what stands before and after the name of a field in your file."));
+        }
+        let views = self.sheets(id, &design)?.sheets;
+        if let Some((sheet, address)) = cell {
+            blanks::find_in(&mut design, &views, sheet, address);
+            return Ok(design);
+        }
+        if marks != design.blanks.marks {
+            blanks::forget(&mut design, &views);
+            design.blanks.marks = marks;
+        }
+        blanks::find(&mut design, &views);
+        Ok(design)
     }
 
     pub fn duplicate_report(&self, id: i64) -> Result<i64> {

@@ -1,5 +1,14 @@
 # What is new
 
+## Next version
+
+### Excel
+
+- Asks for what only you know, such as the place, the day or who signs. Mark it in your file with square brackets, as in [place], and the app asks for it before it makes a file.
+- Fields with the same name have the same text, on all sheets, and what you wrote is kept for the next file.
+- Other marks work too, such as {place} or marks of your own, and any cell can become a field without changing your file.
+- In a report you made before, open Set up, then File, and click “Find them in the file”.
+
 ## 0.1.0
 
 The first version. Kobo Excel Builder writes KoboToolbox submissions into the Excel and Word files your office already uses. Show it once which answer goes where. After that, one click makes a new, filled file.
