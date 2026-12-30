@@ -24,7 +24,6 @@ $new
 | --- | --- |
 | Windows | $(file "Kobo.Excel.Builder_${version}_x64-setup.exe") |
 | Mac with an Apple chip (M1 or newer) | $(file "Kobo.Excel.Builder_${version}_aarch64.dmg") |
-| Mac with an Intel chip | $(file "Kobo.Excel.Builder_${version}_x64.dmg") |
 | Ubuntu, Debian, Linux Mint | $(file "Kobo.Excel.Builder_${version}_amd64.deb") |
 | Fedora, openSUSE | $(file "Kobo.Excel.Builder-${version}-1.x86_64.rpm") |
 | Arch Linux, Manjaro, EndeavourOS, Omarchy | $(file "kobo-excel-builder-bin-${version}-1-x86_64.pkg.tar.zst") |

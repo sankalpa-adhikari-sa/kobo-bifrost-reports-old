@@ -59,8 +59,9 @@ jobs:
           - os: windows-latest
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
+          # Macs with an Intel chip: left out for now. To bring them back, also add them to release-notes.sh and README.md.
+          # - os: macos-latest
+          #   target: x86_64-apple-darwin
           # The oldest one that works: the app then starts on older systems too.
           - os: ubuntu-22.04
     runs-on: ${{ matrix.os }}

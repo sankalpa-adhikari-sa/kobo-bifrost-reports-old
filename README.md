@@ -97,7 +97,6 @@ Get the file for your computer from the [newest release](https://github.com/sank
 | --- | --- |
 | Windows | `x64-setup.exe` |
 | Mac with an Apple chip (M1 or newer) | `aarch64.dmg` |
-| Mac with an Intel chip | `x64.dmg` |
 | Ubuntu, Debian, Linux Mint | `amd64.deb` |
 | Fedora, openSUSE | `x86_64.rpm` |
 | Arch Linux, Manjaro, EndeavourOS, Omarchy | `x86_64.pkg.tar.zst`, then `sudo pacman -U` and the name of the file |
