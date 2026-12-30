@@ -10,8 +10,8 @@ import { Button } from "@/components/ui/button"
 import { Field, Select, Switch } from "@/components/ui/controls"
 import type { Across } from "@/lib/bindings/Across"
 import type { ListDesign } from "@/lib/bindings/ListDesign"
-import { listTitle, placeOf, removeSheet, roomFor, setGroup, setList, setListColumns, setListRows } from "@/lib/design"
-import { cellName } from "@/lib/format"
+import { listTitle, placeOf, removeSheet, roomFor, setGroup, setList, setListColumns, setListRows, zoneOf } from "@/lib/design"
+import { cellName, parseCell } from "@/lib/format"
 import type { Question } from "@/lib/questions"
 import { colors, font, radius, space } from "@/styles/tokens.stylex"
 
@@ -21,7 +21,7 @@ import { LAST_COLUMN, nameOf, NumberInput, Option, Options, RuleOptions, ruleSty
 
 export function ListPanel() {
   const { change, catalog } = useEditor()
-  const { sheet, view, tables, list, goTo, startList, startAcross } = useSheet()
+  const { sheet, view, tables, list, cell, goTo, startList, startAcross } = useSheet()
   const [turning, setTurning] = useState(false)
   const repeats = catalog.groups.filter((g) => g.kind === "repeat").flatMap((g) => (g.questions[0]?.field.repeat ? [{ value: g.questions[0].field.repeat, label: `Every entry of “${g.title}”` }] : []))
   const inRow = useCallback((q: Question) => !q.field.repeat || q.field.repeat === list?.repeat, [list?.repeat])
@@ -45,7 +45,13 @@ export function ListPanel() {
     setTurning(true)
     // The headings of a table may have become rows of the list.
     const table = tables.find((t) => t.row > list.row && t.header[0] <= list.lastRow) ?? { row: list.row, lastRow: list.row }
-    void (right ? startAcross(list.row, null, list) : startList(table.row, table.lastRow, list)).finally(() => setTurning(false))
+    // One that was just started stays at the cell someone chose for it.
+    const at = cell ? parseCell(cell) : null
+    const isNew = Object.keys(sheet.cells).every((c) => {
+      const { row, col } = parseCell(c)
+      return zoneOf([list], row, col) !== "list"
+    })
+    void (right ? startAcross(list.row, isNew && at?.row === list.row ? at.col : null, list) : startList(table.row, table.lastRow, list)).finally(() => setTurning(false))
   }
   const title = listTitle(view, lists, tables, list)
   return (

@@ -3,7 +3,6 @@ import * as stylex from "@stylexjs/stylex"
 import { ArrowDown, ArrowRight, Plus, Trash2 } from "lucide-react"
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
 
-import { Button } from "@/components/ui/button"
 import { IconButton } from "@/components/ui/icon-button"
 import type { Layout } from "@/lib/bindings/Layout"
 import type { ListDesign } from "@/lib/bindings/ListDesign"
@@ -103,22 +102,21 @@ function AtCell({ starting, start, alone }: Starting & { alone: boolean }) {
   if (!at || !isFree(sheet.lists, at.row, at.row)) {
     return <p {...stylex.props(styles.at, styles.about, alone && styles.alone)}>{sheet.lists.length > 0 ? "To start another list, click a free cell." : `${alone ? "Click" : "Or click"} the cell where the list should start.`}</p>
   }
+  // In the headings of a table only one to the right has room. Any other can be turned afterwards.
+  const down = canStart(sheet, tables, at.row)
   return (
-    <div {...stylex.props(styles.at, alone && styles.alone)}>
-      <p {...stylex.props(styles.about)}>
-        Start {sheet.lists.length > 0 ? "another" : "a"} list at <b {...stylex.props(styles.cell)}>{cell}</b>, which grows
-      </p>
-      <div {...stylex.props(styles.ways)}>
-        {canStart(sheet, tables, at.row) && (
-          <Button size="sm" icon={ArrowDown} pending={starting === "down"} disabled={!!starting} onClick={() => start("down", () => startList(at.row, at.row))}>
-            Down
-          </Button>
-        )}
-        <Button size="sm" icon={ArrowRight} pending={starting === "right"} disabled={!!starting} onClick={() => start("right", () => startAcross(at.row, at.col))}>
-          To the right
-        </Button>
-      </div>
-    </div>
+    <button
+      type="button"
+      disabled={!!starting}
+      aria-busy={starting === "cell"}
+      onClick={() => start("cell", () => (down ? startList(at.row, at.row) : startAcross(at.row, at.col)))}
+      {...stylex.props(styles.line, styles.here, alone && styles.alone)}
+    >
+      <span {...stylex.props(styles.plus)}>
+        <Plus size={13} aria-hidden />
+      </span>
+      <Words name={sheet.lists.length > 0 ? "Another list" : "New list"} about={<span {...stylex.props(styles.offer)}>{down ? `Start at ${cell}` : `Start at ${cell}, to the right`}</span>} />
+    </button>
   )
 }
 
@@ -154,6 +152,5 @@ const styles = stylex.create({
   remove: { marginInlineEnd: 6 },
   at: { display: "flex", flexDirection: "column", gap: space[1.5], paddingInline: 10, paddingBlock: space[2], borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border },
   alone: { borderTopWidth: 0 },
-  cell: { fontWeight: 600, color: colors.foreground },
-  ways: { display: "flex", flexWrap: "wrap", gap: space[1.5] },
+  here: { width: "100%", borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: colors.border, borderRadius: 0, backgroundColor: { default: "transparent", ":hover": colors.muted } },
 })

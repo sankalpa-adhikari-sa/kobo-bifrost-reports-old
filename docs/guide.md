@@ -16,6 +16,7 @@ How to do things in Kobo Excel Builder. For what it is, see the [first page](../
 | Only some submissions, another order, or a part for each project | **List** |
 | Several lists on one sheet, each with its own conditions, such as suitable and not suitable applications | Click the next table under **Lists on this sheet** in **List**, or drag a question onto its headings |
 | One column for each submission, from left to right, instead of one row | **Each new entry goes** in **List** |
+| Another list on the same sheet | Click a free cell, then **Another list** in **List**. It goes down at first; **Each new entry goes** turns it to the right |
 | Only the newest submission of each person | **List** |
 | One row for each household member, or for each entry of any repeating group | **List** |
 | One file for each submission, district or project | **File** |
